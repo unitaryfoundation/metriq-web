@@ -356,17 +356,21 @@ function renderManufacturerLegend() {
         renderManufacturerLegend();
         graphSelectionChanged();
     }
-    list.replaceChildren(...visible.map(name => {
+    const focusedName = list.querySelector('button:focus')?.value;
+    const buttons = visible.map(name => {
         const selected = selectedManufacturers.includes(name);
         const button = document.createElement('button');
         button.type = 'button';
+        button.value = name;
         button.className = selected ? 'multi-item is-selected' : 'multi-item';
         button.setAttribute('aria-pressed', String(selected));
         const checkIcon = selected ? 'fa-square-check' : 'fa-square';
         button.innerHTML = `<i class="fa-regular ${checkIcon} multi-item__check" aria-hidden="true"></i><span class="symbol-dot" style="background:${manufacturerColors.get(name)}"></span><span>${escapeHtml(name)}</span>`;
         button.onclick = () => selectManufacturers(selected ? selectedManufacturers.filter(m => m !== name) : [...selectedManufacturers, name]);
         return button;
-    }));
+    });
+    list.replaceChildren(...buttons);
+    buttons.find(button => button.value === focusedName)?.focus({ preventScroll: true });
     const count = document.getElementById('manufacturer-count');
     if (count)
         count.textContent = `${options.filter(name => selectedManufacturers.includes(name)).length} of ${options.length}`;
@@ -3381,8 +3385,8 @@ function setupFilters(values) {
     renderManufacturerLegend();
     document.getElementById('filter-search-manufacturer')?.addEventListener('input', renderManufacturerLegend);
     document.getElementById('graph-provider-scope')?.addEventListener('click', () => {
-        const params = new URLSearchParams({ view: 'results', results_tab: 'graph', results_benchmark: graphBenchmarkSelect.value });
-        appendRecordModeParam(params);
+        const params = new URLSearchParams(graphHashParams());
+        params.delete('results_provider');
         navigateToHash('#' + params.toString());
     });
     initFilterGroupToggles();
