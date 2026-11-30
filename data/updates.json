@@ -1,5 +1,11 @@
 [
   {
+    "id": "2026-11-30-provider-and-manufacturer",
+    "date": "2026-11-30",
+    "title": "Cloud provider and hardware manufacturer now have separate columns",
+    "body": "You can filter the Platforms and Results tables by who built a device or by which cloud provider supplied access. For example, a run on IonQ Forte through AWS lists IonQ as the hardware manufacturer and AWS as the cloud provider."
+  },
+  {
     "id": "2026-09-11-metriq-out-of-beta",
     "date": "2026-09-11",
     "title": "Metriq is out of beta",

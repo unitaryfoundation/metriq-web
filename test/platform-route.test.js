@@ -11,6 +11,7 @@ test('restores provider and retired-device filters from a Platforms deep link', 
     show_retired: 'false',
   }), {
     provider: 'IBM',
+    manufacturer: '',
     showRetiredDevices: false,
     sortKey: 'score',
     sortDirection: 'desc',
@@ -20,6 +21,7 @@ test('restores provider and retired-device filters from a Platforms deep link', 
 test('round-trips the shareable IBM active-devices view', () => {
   const expectedState = {
     provider: 'IBM',
+    manufacturer: '',
     showRetiredDevices: false,
     sortKey: 'score',
     sortDirection: 'desc',
@@ -38,12 +40,14 @@ test('round-trips the shareable IBM active-devices view', () => {
 
 test('serializes non-default Platforms state into shareable parameters', () => {
   assert.deepEqual(serializePlatformListRoute({
-    provider: 'IBM',
+    provider: 'aws',
+    manufacturer: 'rigetti',
     showRetiredDevices: false,
     sortKey: 'provider',
     sortDirection: 'asc',
   }), {
-    platform_provider: 'IBM',
+    platform_provider: 'aws',
+    platform_manufacturer: 'rigetti',
     show_retired: 'false',
     platform_sort: 'provider',
     platform_sort_dir: 'asc',
@@ -53,10 +57,33 @@ test('serializes non-default Platforms state into shareable parameters', () => {
 test('keeps default Platforms state out of the URL', () => {
   assert.deepEqual(serializePlatformListRoute({
     provider: '',
+    manufacturer: '',
     showRetiredDevices: true,
     sortKey: 'score',
     sortDirection: 'desc',
   }), {});
+});
+
+test('round-trips a manufacturer filter with and without a provider', () => {
+  for (const provider of ['', 'aws']) {
+    const route = { platform_manufacturer: 'iqm' };
+    if (provider) route.platform_provider = provider;
+    const state = parsePlatformListRoute(route);
+    assert.equal(state.provider, provider);
+    assert.equal(state.manufacturer, 'iqm');
+    assert.deepEqual(serializePlatformListRoute(state), route);
+  }
+});
+
+test('manufacturer sorts alphabetically by default and round-trips in either direction', () => {
+  const route = { platform_sort: 'hardware_manufacturer' };
+  const state = parsePlatformListRoute(route);
+  assert.equal(state.sortKey, 'hardware_manufacturer');
+  assert.equal(state.sortDirection, 'asc');
+  for (const sortDirection of ['asc', 'desc']) {
+    const sorted = { ...state, sortDirection };
+    assert.deepEqual(parsePlatformListRoute(serializePlatformListRoute(sorted)), sorted);
+  }
 });
 
 test('falls back safely for malformed Platforms route values', () => {
@@ -66,6 +93,7 @@ test('falls back safely for malformed Platforms route values', () => {
     show_retired: 'maybe',
   }), {
     provider: '',
+    manufacturer: '',
     showRetiredDevices: true,
     sortKey: 'score',
     sortDirection: 'desc',
