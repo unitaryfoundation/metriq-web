@@ -16,11 +16,13 @@
   "include": [
     "caption-links.ts",
     "dataset-metadata.ts",
+    "graph-labels.ts",
     "main.ts",
     "platform-components.ts",
     "platform-scoring.ts",
     "platform-records.ts",
     "platform-route.ts",
+    "results-route.ts",
     "records.ts",
     "tour.ts"
   ],

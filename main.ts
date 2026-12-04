@@ -1,7 +1,14 @@
-import { RecordAggMode, RecordOutcome, recordInstanceSig, dedupeRunsForDisplay, variantParamSummaries, isProviderHidden, withoutHiddenProviders, normalizeRecordOutcome, normalizeRecordOutcomeDetail, benchmarkWidthFromParams, parseNumQubits } from './records.js';
+import {
+  RecordAggMode, RecordOutcome, recordInstanceSig, dedupeRunsForDisplay, graphConfigurations, variantParamSummaries,
+  isProviderHidden, withoutHiddenProviders, normalizeRecordOutcome, normalizeRecordOutcomeDetail,
+  benchmarkWidthFromParams, parseNumQubits, compareManufacturers, getDeviceKey,
+  hardwareManufacturer, buildRunManufacturerLookup,
+} from './records.js';
+import { placeDeviceLabels } from './graph-labels.js';
+import { graphRouteParams, manufacturersFromRoute } from './results-route.js';
 import { normalizeDatasetGeneratedDate } from './dataset-metadata.js';
 import { bindCaptionLinks, syncCaptionRecordMode } from './caption-links.js';
-import { parsePlatformListRoute, serializePlatformListRoute } from './platform-route.js';
+import { defaultPlatformSortDirection, parsePlatformListRoute, serializePlatformListRoute } from './platform-route.js';
 import { calculateOverlapScores } from './platform-scoring.js';
 import { adjustMetriqScoreForRecords } from './platform-records.js';
 import type { PlatformSortDirection, PlatformSortKey } from './platform-route.js';
@@ -72,11 +79,11 @@ const downloadChartRoot = document.getElementById('chart-download') as HTMLEleme
 
 const metricSelect = document.getElementById("filter-metric") as HTMLSelectElement | null;
 
-const filterState: { provider: string[]; benchmark: string[] } = {
-  provider: [],
-  benchmark: [],
-};
-
+const graphBenchmarkSelect = document.getElementById('graph-benchmark') as HTMLSelectElement | null;
+const graphConfigurationSelect = document.getElementById('graph-configuration') as HTMLSelectElement | null;
+let graphGroups: ReturnType<typeof graphConfigurations> = [];
+let selectedManufacturers: string[] = [];
+let graphProviderScope = '';
 
 let allMetricDefs = [];
 let currentMetricId = null;
@@ -109,11 +116,13 @@ let platformCoverageCache: Map<string, PlatformCoverage> | null = null;
 let platformDetailsCache: Map<string, any> | null = null;
 let platformSortKey: PlatformSortKey = 'score';
 let platformSortDir: PlatformSortDirection = 'desc';
-let platformProviderFilter = '';
+const platformFilters = { provider: '', manufacturer: '' };
+type PlatformFilter = keyof typeof platformFilters;
 let showRetiredDevices = true;
 let deviceSeriesCache: Map<string, number[]> | null = null;
 let suppressHashHandler = false;
 let chartView = null;
+let chartDownload: { stem: string; createView: () => any } | null = null;
 let resizeHandler = null;
 let filtersInitialized = false;
 let renderSequence = 0;
@@ -259,7 +268,10 @@ function renderLifecycleNoteHtml(provider: string, device: string, source?: any)
 
 function setChartDownloadEnabled(enabled: boolean) {
   if (downloadChartBtn) downloadChartBtn.disabled = !enabled;
-  if (!enabled) closeChartDownloadMenu();
+  if (!enabled) {
+    chartDownload = null;
+    closeChartDownloadMenu();
+  }
 }
 
 function sanitizeFileStem(input: string) {
@@ -269,12 +281,6 @@ function sanitizeFileStem(input: string) {
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
-}
-
-function buildChartDownloadName(ext: 'png' | 'svg') {
-  const metric = getActiveMetric();
-  const metricId = sanitizeFileStem(String(metric?.id || 'metric')) || 'metric';
-  return `metriq-score-over-time-${metricId}.${ext}`;
 }
 
 function closeChartDownloadMenu() {
@@ -303,35 +309,33 @@ function downloadBlob(filename: string, blob: Blob) {
 }
 
 async function downloadChartImage(ext: 'png' | 'svg') {
-  if (!chartView) return;
+  if (!chartDownload) return;
+  const filename = `${chartDownload.stem}.${ext}`;
+  let view;
   try {
-    if (ext === 'svg') {
-      try {
-        const url = await chartView.toImageURL('svg');
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = buildChartDownloadName('svg');
-        a.rel = 'noopener';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        return;
-      } catch {}
-      const svgText = await chartView.toSVG();
-      downloadBlob(buildChartDownloadName('svg'), new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }));
+    view = chartDownload.createView();
+    await view.runAsync();
+    let url: string;
+    try {
+      url = await view.toImageURL(ext);
+    } catch (err) {
+      if (ext !== 'svg') throw err;
+      const svgText = await view.toSVG();
+      downloadBlob(filename, new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }));
       return;
     }
 
-    const url = await chartView.toImageURL('png');
     const a = document.createElement('a');
     a.href = url;
-    a.download = buildChartDownloadName('png');
+    a.download = filename;
     a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
     a.remove();
   } catch (err) {
     console.warn(`[chart] download ${ext} failed:`, err);
+  } finally {
+    view?.finalize();
   }
 }
 
@@ -362,144 +366,109 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeChartDownloadMenu();
 });
 
-// ---- Symbol scales shared between chart and UI ----
-const PROVIDER_COLORS = [
+// Use the same manufacturer names in the Results table and graph.
+function manufacturerLabel(run: { manufacturer?: string }): string {
+  return run.manufacturer || 'Unknown';
+}
+
+function manufacturerOptions(runs: any[]): string[] {
+  return Array.from(new Set(runs.map(manufacturerLabel))).sort((a, b) => a.localeCompare(b));
+}
+
+const MANUFACTURER_COLORS = [
   '#4e79a7','#f28e2b','#e15759','#76b7b2','#59a14f','#edc949',
   '#af7aa1','#ff9da7','#9c755f','#bab0ab',
   '#1f77b4','#ff7f0e','#2ca02c','#d62728','#9467bd','#8c564b','#e377c2','#7f7f7f','#bcbd22','#17becf'
 ];
-const BENCHMARK_SHAPES: string[] = [
-  'circle','square','triangle-up','diamond','cross','triangle-down','triangle-left','triangle-right','star'
-];
-let providerColorMap: Map<string,string> = new Map();
-let benchmarkShapeMap: Map<string,string> = new Map();
-let multiBootstrapped = false;
+let manufacturerColors = new Map<string, string>();
 
-function buildColorMap(items: string[]): Map<string,string> {
-  const m = new Map<string,string>();
-  items.forEach((name, i) => { m.set(name, PROVIDER_COLORS[i % PROVIDER_COLORS.length]); });
-  return m;
-}
-function buildShapeMap(items: string[]): Map<string,string> {
-  const m = new Map<string,string>();
-  items.forEach((name, i) => { m.set(name, BENCHMARK_SHAPES[i % BENCHMARK_SHAPES.length]); });
-  return m;
+function matchesGraphFilters(run): boolean {
+  return (!graphProviderScope || run.provider === graphProviderScope)
+    && selectedManufacturers.includes(manufacturerLabel(run));
 }
 
-function shapeSvg(shape: string, color = 'currentColor'): string {
-  // Simple 14x14 glyphs approximating Vega symbols
-  const s = 14, c = 7; // size, center
-  switch (shape) {
-    case 'circle': return `<svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="${color}"/></svg>`;
-    case 'square': return `<svg viewBox="0 0 14 14" aria-hidden="true"><rect x="3" y="3" width="8" height="8" fill="${color}"/></svg>`;
-    case 'diamond': return `<svg viewBox="0 0 14 14" aria-hidden="true"><polygon points="7,2 12,7 7,12 2,7" fill="${color}"/></svg>`;
-    case 'cross': return `<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M6 3h2v4h4v2H8v4H6V9H2V7h4z" fill="${color}"/></svg>`;
-    case 'triangle-up': return `<svg viewBox="0 0 14 14" aria-hidden="true"><polygon points="7,2 12,12 2,12" fill="${color}"/></svg>`;
-    case 'triangle-down': return `<svg viewBox="0 0 14 14" aria-hidden="true"><polygon points="2,2 12,2 7,12" fill="${color}"/></svg>`;
-    case 'triangle-left': return `<svg viewBox="0 0 14 14" aria-hidden="true"><polygon points="12,2 12,12 2,7" fill="${color}"/></svg>`;
-    case 'triangle-right': return `<svg viewBox="0 0 14 14" aria-hidden="true"><polygon points="2,2 12,7 2,12" fill="${color}"/></svg>`;
-    case 'star': return `<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M7 2l1.6 3.3 3.6.5-2.6 2.5.6 3.5L7 10.5 3.8 11.8l.6-3.5L1.8 5.8l3.6-.5z" fill="${color}"/></svg>`;
-    default: return `<svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="${color}"/></svg>`;
-  }
-}
-
-function renderMultiList(listId: string, options: string[], selected: string[], kind: 'provider'|'benchmark', searchTerm?: string) {
-  const el = document.getElementById(listId);
-  if (!el) return;
-  el.innerHTML = '';
-  const frag = document.createDocumentFragment();
-  const selSet = new Set(selected || []);
-  const term = (searchTerm || '').trim().toLowerCase();
-  options.forEach(opt => {
-    if (term && !opt.toLowerCase().includes(term)) return;
-    const isSelected = selSet.has(opt);
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'multi-item' + (isSelected ? ' is-selected' : '');
-    const checkIcon = isSelected ? 'fa-square-check' : 'fa-square';
-    let symbolHtml = '';
-    if (kind === 'provider') {
-      const col = providerColorMap.get(opt) || '#888';
-      symbolHtml = `<span class="symbol-dot" style="background:${col}"></span>`;
-    } else {
-      const shape = benchmarkShapeMap.get(opt) || 'circle';
-      symbolHtml = `<span class="symbol-shape">${shapeSvg(shape)}</span>`;
+function renderManufacturerLegend() {
+  const list = document.getElementById('manufacturer-list');
+  if (!list) return;
+  const scope = document.getElementById('graph-provider-scope') as HTMLButtonElement | null;
+  if (scope) {
+    scope.hidden = !graphProviderScope;
+    if (graphProviderScope) {
+      scope.textContent = `Via ${graphProviderScope} ×`;
+      scope.setAttribute('aria-label', `Remove provider filter for ${graphProviderScope}`);
     }
-    item.innerHTML = `<i class="fa-regular ${checkIcon} multi-item__check" aria-hidden="true"></i>${symbolHtml}<span>${escapeHtml(opt)}</span>`;
-    item.addEventListener('click', (event: MouseEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (kind === 'provider') {
-        toggleMultiSelection('provider', options, opt);
-      } else {
-        toggleMultiSelection('benchmark', options, opt);
-      }
-      renderMultiLists();
-      drawChart();
-    });
-    frag.appendChild(item);
-  });
-  el.appendChild(frag);
-}
+  }
+  const options = graphProviderScope
+    ? manufacturerOptions(rawBenchmarks.filter(run => run.provider === graphProviderScope))
+    : Array.from(manufacturerColors.keys());
+  const search = document.getElementById('filter-search-manufacturer') as HTMLInputElement | null;
+  const term = (search?.value || '').trim().toLowerCase();
+  const visible = options.filter(name => name.toLowerCase().includes(term));
 
-function toggleMultiSelection(key: 'provider'|'benchmark', options: string[], value: string) {
-  const sel = (filterState as any)[key] as string[];
-  const set = new Set(sel || []);
-  if (set.has(value)) set.delete(value); else set.add(value);
-  (filterState as any)[key] = Array.from(set);
-}
-
-function renderMultiLists() {
-  const allRuns = Array.isArray(rawBenchmarks) ? rawBenchmarks : [];
-  const providers = uniqueValues(allRuns as any, 'provider');
-  const benchmarks = uniqueValues(allRuns as any, 'benchmark');
-  providerColorMap = buildColorMap(providers);
-  benchmarkShapeMap = buildShapeMap(benchmarks);
-  // On first render, bootstrap to ALL selected; preserve user choices afterwards
-  if (!multiBootstrapped) {
-    if (!filterState.provider || filterState.provider.length === 0) filterState.provider = providers.slice();
-    if (!filterState.benchmark || filterState.benchmark.length === 0) filterState.benchmark = benchmarks.slice();
-    multiBootstrapped = true;
+  function selectManufacturers(selected: string[]) {
+    selectedManufacturers = selected;
+    renderManufacturerLegend();
+    graphSelectionChanged();
   }
 
-  const benchSearchEl = document.getElementById('filter-search-benchmark') as HTMLInputElement | null;
-  const provSearchEl = document.getElementById('filter-search-provider') as HTMLInputElement | null;
-  const benchSearchTerm = benchSearchEl ? benchSearchEl.value : '';
-  const provSearchTerm = provSearchEl ? provSearchEl.value : '';
+  const focusedName = list.querySelector<HTMLButtonElement>('button:focus')?.value;
+  const buttons = visible.map(name => {
+    const selected = selectedManufacturers.includes(name);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.value = name;
+    button.className = selected ? 'multi-item is-selected' : 'multi-item';
+    button.setAttribute('aria-pressed', String(selected));
+    const checkIcon = selected ? 'fa-square-check' : 'fa-square';
+    button.innerHTML = `<i class="fa-regular ${checkIcon} multi-item__check" aria-hidden="true"></i><span class="symbol-dot" style="background:${manufacturerColors.get(name)}"></span><span>${escapeHtml(name)}</span>`;
+    button.onclick = () => selectManufacturers(selected ? selectedManufacturers.filter(m => m !== name) : [...selectedManufacturers, name]);
+    return button;
+  });
+  list.replaceChildren(...buttons);
+  buttons.find(button => button.value === focusedName)?.focus({ preventScroll: true });
 
-  // Compute visible (search-filtered) items for each group
-  const visibleProviders = provSearchTerm
-    ? providers.filter(p => p.toLowerCase().includes(provSearchTerm.trim().toLowerCase()))
-    : providers;
-  const visibleBenchmarks = benchSearchTerm
-    ? benchmarks.filter(b => b.toLowerCase().includes(benchSearchTerm.trim().toLowerCase()))
-    : benchmarks;
+  const count = document.getElementById('manufacturer-count');
+  if (count) count.textContent = `${options.filter(name => selectedManufacturers.includes(name)).length} of ${options.length}`;
+  const clear = document.getElementById('manufacturer-clear') as HTMLButtonElement | null;
+  const all = document.getElementById('manufacturer-all') as HTMLButtonElement | null;
+  if (clear) {
+    clear.classList.toggle('is-current', visible.every(name => !selectedManufacturers.includes(name)));
+    clear.onclick = () => selectManufacturers(selectedManufacturers.filter(name => !visible.includes(name)));
+  }
+  if (all) {
+    all.classList.toggle('is-current', visible.every(name => selectedManufacturers.includes(name)));
+    all.onclick = () => selectManufacturers(visible);
+  }
+}
 
-  renderMultiList('provider-list', providers, filterState.provider, 'provider', provSearchTerm);
-  renderMultiList('benchmark-list', benchmarks, filterState.benchmark, 'benchmark', benchSearchTerm);
-
-  const benchCount = document.getElementById('benchmark-count');
-  const provCount = document.getElementById('provider-count');
-  if (benchCount) benchCount.textContent = `${filterState.benchmark.length} of ${benchmarks.length}`;
-  if (provCount) provCount.textContent = `${filterState.provider.length} of ${providers.length}`;
-
-  // Wire actions — "Select all" / "Deselect all" only affect visible (filtered) items
-  const pClear = document.getElementById('provider-clear') as HTMLButtonElement | null;
-  const pAll = document.getElementById('provider-all') as HTMLButtonElement | null;
-  const bClear = document.getElementById('benchmark-clear') as HTMLButtonElement | null;
-  const bAll = document.getElementById('benchmark-all') as HTMLButtonElement | null;
-  const visibleProvSet = new Set(visibleProviders);
-  const visibleBenchSet = new Set(visibleBenchmarks);
-  // Highlight the button matching current visible-subset state
-  const allVisibleProvSelected = visibleProviders.every(p => filterState.provider.includes(p));
-  const noVisibleProvSelected = visibleProviders.every(p => !filterState.provider.includes(p));
-  const allVisibleBenchSelected = visibleBenchmarks.every(b => filterState.benchmark.includes(b));
-  const noVisibleBenchSelected = visibleBenchmarks.every(b => !filterState.benchmark.includes(b));
-  if (pClear) { pClear.classList.toggle('is-current', noVisibleProvSelected); pClear.onclick = (event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); filterState.provider = filterState.provider.filter(p => !visibleProvSet.has(p)); renderMultiLists(); drawChart(); }; }
-  if (pAll) { pAll.classList.toggle('is-current', allVisibleProvSelected); pAll.onclick = (event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); filterState.provider = visibleProviders.slice(); renderMultiLists(); drawChart(); }; }
-  if (bClear) { bClear.classList.toggle('is-current', noVisibleBenchSelected); bClear.onclick = (event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); filterState.benchmark = filterState.benchmark.filter(b => !visibleBenchSet.has(b)); renderMultiLists(); drawChart(); }; }
-  if (bAll) { bAll.classList.toggle('is-current', allVisibleBenchSelected); bAll.onclick = (event: MouseEvent) => { event.preventDefault(); event.stopPropagation(); filterState.benchmark = visibleBenchmarks.slice(); renderMultiLists(); drawChart(); }; }
-
+function setGraphConfigurations(preferredRun?: any, requestedKey?: string) {
+  if (!graphBenchmarkSelect || !graphConfigurationSelect) return;
+  const previousKey = graphConfigurationSelect.value;
+  const runs = rawBenchmarks.filter(run => run.benchmark === graphBenchmarkSelect.value);
+  graphGroups = graphConfigurations(runs);
+  const hasPoint = (run: any) => run.timestamp != null && Number.isFinite(Date.parse(run.timestamp))
+    && Object.values(run.metrics || {}).some(Number.isFinite);
+  graphConfigurationSelect.replaceChildren(...graphGroups.map(group => {
+    const label = group.runs.some(hasPoint) ? group.label : `${group.label} (no scores)`;
+    return new Option(label, group.key);
+  }));
+  graphConfigurationSelect.disabled = graphGroups.length <= 1;
+  if (requestedKey !== undefined) {
+    if (!graphGroups.some(group => group.key === requestedKey)) {
+      const missing = new Option('Saved configuration unavailable', requestedKey);
+      missing.disabled = true;
+      graphConfigurationSelect.add(missing);
+      graphConfigurationSelect.disabled = !graphGroups.length;
+    }
+    graphConfigurationSelect.value = requestedKey;
+    return;
+  }
+  const selected = (preferredRun && graphGroups.find(group => group.runs.includes(preferredRun)))
+    || graphGroups.find(group => group.key === previousKey)
+    || graphGroups.find(group => group.runs.some(run =>
+      matchesGraphFilters(run) && hasPoint(run)))
+    || graphGroups[0];
+  if (selected) graphConfigurationSelect.value = selected.key;
 }
 
 function activateTab(which) {
@@ -520,8 +489,44 @@ function activateTab(which) {
   }
 }
 
-tabGraph?.addEventListener("click", () => activateTab("graph"));
-tabTable?.addEventListener("click", () => activateTab("table"));
+function graphHashParams() {
+  return graphRouteParams({
+    provider: graphProviderScope,
+    benchmark: graphBenchmarkSelect?.value || '',
+    configuration: graphConfigurationSelect?.value || '',
+    manufacturers: selectedManufacturers,
+    recordMode: recordAggMode,
+  }, Array.from(manufacturerColors.keys()));
+}
+
+function graphSelectionChanged() {
+  updateHash(graphHashParams());
+  void drawChart();
+}
+
+function openResultsTab(tab: 'graph' | 'table') {
+  if (!filtersInitialized) {
+    navigateToHash('#' + new URLSearchParams({ view: 'results', results_tab: tab, records: recordAggMode }));
+    return;
+  }
+  activateTab(tab);
+  if (tab === 'graph') {
+    updateHash(graphHashParams());
+  } else {
+    // Keep the Table's own run link when returning from the independently filtered Graph.
+    updateHash({
+      view: 'results', results_tab: 'table',
+      results_provider: tableState.filterProvider === 'all' ? '' : tableState.filterProvider,
+      results_device: tableState.filterDevice === 'all' ? '' : tableState.filterDevice,
+      results_benchmark: tableState.filterBenchmark === 'all' ? '' : tableState.filterBenchmark,
+      results_timestamp: rawBenchmarks.some(run => run.timestamp === tableState.filterText) ? tableState.filterText : '',
+      records: recordAggMode === 'latest' ? 'latest' : '',
+    });
+  }
+}
+
+tabGraph?.addEventListener("click", () => openResultsTab("graph"));
+tabTable?.addEventListener("click", () => openResultsTab("table"));
 
 // ---- Duplicate-record aggregation ----
 // The dataset can contain multiple records for the same provider/device/benchmark.
@@ -564,8 +569,8 @@ function applyRecordModeFromRoute(route: Record<string, string>) {
 function recordModeToggleHtml() {
   return `
     <span class="record-toggle__label">Record type</span>
-    <button type="button" class="btn-mini" data-record-mode="all-time" aria-pressed="false" title="Show the best all-time recorded result for each device and benchmark">All-time</button>
-    <button type="button" class="btn-mini" data-record-mode="latest" aria-pressed="false" title="Show the most recent recorded result for each device and benchmark">Latest</button>
+    <button type="button" class="btn-mini" data-record-mode="all-time" aria-pressed="false" title="Show the highest recorded score for each device and benchmark configuration">Best recorded</button>
+    <button type="button" class="btn-mini" data-record-mode="latest" aria-pressed="false" title="Show the most recent recorded result for each device and benchmark configuration">Latest</button>
   `;
 }
 
@@ -573,7 +578,9 @@ function setRecordAggMode(mode: RecordAggMode) {
   if (recordAggMode === mode) return;
   recordAggMode = mode;
   syncRecordModeToggle();
-  updateHash({ records: mode === 'latest' ? 'latest' : '' });
+  const graphIsVisible = viewResults && !viewResults.hidden && panelGraph?.classList.contains('is-active');
+  if (graphIsVisible && filtersInitialized) updateHash(graphHashParams());
+  else updateHash({ records: mode === 'latest' ? 'latest' : '' });
   if (viewResults && !viewResults.hidden) {
     // Redraw only the visible panel; activateTab redraws the other on switch.
     if (panelGraph?.classList.contains('is-active')) void drawChart();
@@ -645,6 +652,7 @@ function activateView(which: 'results'|'platforms'|'benchmarks'|'news', skipHash
   }
   if (!skipHashUpdate) {
     if (isPlatforms) updatePlatformsListHash();
+    else if (isResults) openResultsTab(panelGraph?.classList.contains('is-active') ? 'graph' : 'table');
     else updateHash({ view: which });
   }
 }
@@ -888,6 +896,7 @@ function parseHash(): Record<string, string> {
 
 const PLATFORM_LIST_ROUTE_KEYS = [
   'platform_provider',
+  'platform_manufacturer',
   'show_retired',
   'platform_sort',
   'platform_sort_dir',
@@ -905,7 +914,7 @@ const PLATFORM_SUBVIEW_ROUTE_KEYS = [
 
 function currentPlatformListRoute() {
   return {
-    provider: platformProviderFilter,
+    ...platformFilters,
     showRetiredDevices,
     sortKey: platformSortKey,
     sortDirection: platformSortDir,
@@ -915,6 +924,7 @@ function currentPlatformListRoute() {
 function platformListHashUpdate() {
   return {
     platform_provider: '',
+    platform_manufacturer: '',
     show_retired: '',
     platform_sort: '',
     platform_sort_dir: '',
@@ -928,7 +938,8 @@ function updatePlatformsListHash() {
 
 function applyPlatformListRoute(route: Record<string, string>) {
   const state = parsePlatformListRoute(route);
-  platformProviderFilter = state.provider;
+  platformFilters.provider = state.provider;
+  platformFilters.manufacturer = state.manufacturer;
   showRetiredDevices = state.showRetiredDevices;
   platformSortKey = state.sortKey;
   platformSortDir = state.sortDirection;
@@ -954,18 +965,9 @@ function updateHash(next: Record<string, string>) {
           });
         }
       }
-      if (next.view !== 'results') {
-        delete merged.results_provider;
-        delete merged.results_device;
-        delete merged.results_benchmark;
-        delete merged.results_timestamp;
-        delete merged.results_tab;
-      } else {
-        if (!('results_provider' in next)) delete merged.results_provider;
-        if (!('results_device' in next)) delete merged.results_device;
-        if (!('results_benchmark' in next)) delete merged.results_benchmark;
-        if (!('results_timestamp' in next)) delete merged.results_timestamp;
-        if (!('results_tab' in next)) delete merged.results_tab;
+      for (const key of ['results_provider', 'results_device', 'results_benchmark', 'results_timestamp',
+        'results_tab', 'results_anchor', 'results_configuration', 'results_manufacturers']) {
+        if (next.view !== 'results' || !(key in next)) delete merged[key];
       }
     }
     const hasScopedRoute = Boolean(
@@ -977,6 +979,7 @@ function updateHash(next: Record<string, string>) {
       || merged.compare_provider_b
       || merged.compare_device_b
       || merged.platform_provider
+      || merged.platform_manufacturer
       || merged.show_retired
       || merged.platform_sort
       || merged.platform_sort_dir
@@ -1067,21 +1070,31 @@ function applyResultsRoute(route: Record<string, string>) {
   const benchmark = invalidProvider ? '' : String(route.results_benchmark || '').trim();
   const timestamp = invalidProvider ? '' : String(route.results_timestamp || '').trim();
   const tab = route.results_tab === 'graph' ? 'graph' : 'table';
+  const savedGraph = tab === 'graph' && !invalidProvider
+    && (route.results_configuration !== undefined || route.results_manufacturers !== undefined);
 
   applyRecordModeFromRoute(route);
   if (invalidProvider) {
     updateHash({ view: 'results', results_tab: tab });
   }
 
-  if (invalidProvider || provider || benchmark) {
-    const benchmarks = uniqueValues(rawBenchmarks as any, 'benchmark');
-    filterState.provider = provider ? [provider] : availableProviders.slice();
-    filterState.benchmark = benchmark ? [benchmark] : benchmarks.slice();
-    renderMultiLists();
+  const previousScope = graphProviderScope;
+  graphProviderScope = provider;
+  if (savedGraph || invalidProvider || provider || benchmark || previousScope) {
+    selectedManufacturers = manufacturersFromRoute(savedGraph ? route.results_manufacturers : undefined, Array.from(manufacturerColors.keys()));
+    if (benchmark && graphBenchmarkSelect) {
+      graphBenchmarkSelect.value = benchmark;
+      const linkedRun = timestamp && rawBenchmarks.find(run =>
+        run.benchmark === benchmark && (!provider || run.provider === provider)
+          && (!device || run.device === device) && run.timestamp === timestamp);
+      setGraphConfigurations(linkedRun, savedGraph ? route.results_configuration : undefined);
+    }
+    renderManufacturerLegend();
   }
 
-  if (invalidProvider || provider || device || benchmark || timestamp) {
+  if (!savedGraph && (invalidProvider || provider || device || benchmark || timestamp)) {
     tableState.filterProvider = provider || 'all';
+    tableState.filterManufacturer = 'all';
     tableState.filterDevice = device || 'all';
     tableState.filterBenchmark = benchmark || 'all';
     tableState.filterText = timestamp || '';
@@ -1091,6 +1104,7 @@ function applyResultsRoute(route: Record<string, string>) {
 
   pendingResultsTableCenterScroll = tab === 'table' && route.results_anchor === 'table';
   activateTab(tab);
+  if (tab === 'graph' && filtersInitialized && graphBenchmarkSelect?.value) updateHash(graphHashParams());
 }
 
 function scrollHelpPanelIntoView(container: HTMLElement) {
@@ -1223,6 +1237,7 @@ function renderOverlapMetriqScoreHelp() {
 
 async function applyHashRouting() {
   if (suppressHashHandler) return;
+  const requestedHash = location.hash;
   const h = parseHash();
   // Keep existing RSS and shared #update=… links working in the archive.
   const viewParam = String(h.view || (h.update ? 'news' : 'platforms'));
@@ -1243,6 +1258,7 @@ async function applyHashRouting() {
   if (view === 'results') {
     if (!Array.isArray(rawBenchmarks) || rawBenchmarks.length === 0) {
       await initBenchmarksView();
+      if (location.hash !== requestedHash) return;
     }
     applyResultsRoute(h);
     return;
@@ -1285,7 +1301,7 @@ async function rerenderPlatformsRoute(h: Record<string, string> = parseHash()) {
 
 function navigateToHash(hash: string) {
   suppressHashHandler = false;
-  // The regular Graph/Table tabs can change panels without changing the URL.
+  // Reapply an already active link after local view changes.
   if (location.hash === hash) void applyHashRouting();
   else location.hash = hash;
 }
@@ -1311,8 +1327,13 @@ async function loadBenchmarks() {
       const looksLikeEtl = json.length > 0 && typeof json[0] === 'object' && json[0] !== null && (
         'results' in json[0] || 'params' in json[0] || 'job_type' in json[0]
       );
-      const rows = looksLikeEtl ? json.map(adaptMetriqEtlRow) : json;
-      const normalized = withoutHiddenProviders(rows.map(normalizeRun), config);
+      const manufacturerFor = buildRunManufacturerLookup(json);
+      const rows = json.map(row => {
+        const run = normalizeRun(looksLikeEtl ? adaptMetriqEtlRow(row) : row);
+        run.manufacturer = manufacturerFor(row);
+        return run;
+      });
+      const normalized = withoutHiddenProviders(rows, config);
       benchmarkRunsByGroup = buildBenchmarkRunIndex(normalized);
       return normalized;
     })();
@@ -2342,7 +2363,7 @@ function renderPlatformDetailPage(detail: any, suiteDefinition: unknown = null) 
         ${metriqGymSuiteMetadata ? `<span data-suite-version-context style="display:inline-flex;align-items:center;gap:6px;background:#eef2ff;color:#312e81;padding:4px 10px;border-radius:999px;font-weight:600;" title="Current benchmark suite definition; distinct from the score data series">Current suite: ${escapeHtml(metriqGymSuiteMetadata.version)}</span>` : ''}
         <span style="display:inline-flex;align-items:center;gap:6px;background:#f8fafc;color:#334155;padding:4px 10px;border-radius:999px;font-weight:600;">Data series: ${escapeHtml(series || '')}</span>
         <span style="display:inline-flex;align-items:center;gap:6px;background:#ecfeff;color:#164e63;padding:4px 10px;border-radius:999px;font-weight:600;">Value: ${val !== null && Number.isFinite(val) ? val.toFixed(2) : '–'}</span>
-        <span style="display:inline-flex;align-items:center;gap:6px;background:#f0fdf4;color:#166534;padding:4px 10px;border-radius:999px;font-weight:600;" title="Which record is used when a benchmark has multiple submissions">Records: ${recordAggMode === 'all-time' ? 'All-time best' : 'Latest'}</span>
+        <span style="display:inline-flex;align-items:center;gap:6px;background:#f0fdf4;color:#166534;padding:4px 10px;border-radius:999px;font-weight:600;" title="Which record is used when a benchmark has multiple submissions">Records: ${recordAggMode === 'all-time' ? 'Best recorded' : 'Latest'}</span>
       </div>
       ${renderPlatformComponentNotesHtml(derivedUnsupportedCount, reportedOutcomeCount)}
       ${components.length ? `
@@ -2476,8 +2497,6 @@ function escapeAttr(s: any) {
   return String(s).replace(/\"/g, '&quot;');
 }
 
-function getDeviceKey(provider: string, device: string) { return `${provider}::${device}`; }
-
 function computeDeviceSeries(runs: any[]): Map<string, number[]> {
   const weeks = 12;
   const now = Date.now();
@@ -2500,30 +2519,41 @@ function computeDeviceSeries(runs: any[]): Map<string, number[]> {
   return series;
 }
 
-function renderSparkline(values: number[], width=100, height=24, stroke='#2563eb') {
-  if (!Array.isArray(values) || !values.length) return '';
+function renderActivityPreview(values: number[] = []) {
+  if (!values.length) return 'No runs in the last 12 weeks.';
+  const total = values.reduce((sum, count) => sum + count, 0);
+  const width = 200;
+  const height = 32;
   const max = Math.max(...values, 1);
   const step = width / (values.length - 1 || 1);
-  const pts: string[] = [];
-  values.forEach((v, i) => {
-    const x = i*step;
-    const y = height - (v/max)*height;
-    pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
-  });
-  const polyline = `<polyline fill="none" stroke="${stroke}" stroke-width="1.5" points="${pts.join(' ')}"/>`;
-  const base = `<line x1="0" y1="${height}" x2="${width}" y2="${height}" stroke="rgba(0,0,0,.12)" stroke-width="1"/>`;
-  return `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${base}${polyline}</svg>`;
+  const points = values.map((count, i) => {
+    const x = i * step;
+    const y = height * (1 - count / max);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  return `<strong>${total} ${total === 1 ? 'run' : 'runs'} in the last 12 weeks</strong>
+    <svg class="activity-chart" viewBox="-1 -1 ${width + 2} ${height + 2}" width="${width}" height="${height}" aria-hidden="true">
+      <polyline fill="none" stroke="currentColor" stroke-width="2" points="${points}"/>
+    </svg>
+    Runs per week, oldest to newest<span class="sr-only">, ${values.join(', ')}</span>.`;
 }
 
 const GLOBAL_TOOLTIP_ID = 'global-tooltip';
 
 let globalTooltipHideTimer: any = null;
+let globalTooltipAnchor: HTMLElement | null = null;
+
+function hideGlobalTooltip() {
+  if (!globalTooltipAnchor) return;
+  const tip = document.getElementById(GLOBAL_TOOLTIP_ID);
+  if (tip) tip.hidden = true;
+  globalTooltipAnchor.removeAttribute('aria-describedby');
+  globalTooltipAnchor = null;
+}
 
 function hideGlobalTooltipSoon(ms = 180) {
-  const tip = document.getElementById(GLOBAL_TOOLTIP_ID) as HTMLDivElement | null;
-  if (!tip) return;
   clearTimeout(globalTooltipHideTimer);
-  globalTooltipHideTimer = setTimeout(() => { tip.hidden = true; }, ms);
+  globalTooltipHideTimer = setTimeout(hideGlobalTooltip, ms);
 }
 
 function cancelHideGlobalTooltip() {
@@ -2545,15 +2575,21 @@ function ensureGlobalTooltip() {
     const link = target && target.closest ? (target.closest('a') as HTMLAnchorElement | null) : null;
     if (link) {
       // Allow navigation, but hide tooltip immediately.
-      tip!.hidden = true;
+      hideGlobalTooltip();
     }
   });
   document.body.appendChild(tip);
 
-  const hide = () => { tip!.hidden = true; };
-  window.addEventListener('scroll', hide, { passive: true });
-  window.addEventListener('resize', hide);
-  document.addEventListener('keydown', (ev) => { if (!tip!.hidden && ev.key === 'Escape') hide(); });
+  window.addEventListener('scroll', hideGlobalTooltip, { passive: true, capture: true });
+  window.addEventListener('resize', hideGlobalTooltip);
+  window.visualViewport?.addEventListener('scroll', hideGlobalTooltip);
+  window.visualViewport?.addEventListener('resize', hideGlobalTooltip);
+  window.addEventListener('hashchange', hideGlobalTooltip);
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hideGlobalTooltip(); });
+  document.addEventListener('pointerdown', (ev) => {
+    const target = ev.target as Node;
+    if (globalTooltipAnchor && !globalTooltipAnchor.contains(target) && !tip.contains(target)) hideGlobalTooltip();
+  });
 
   return tip;
 }
@@ -2561,31 +2597,38 @@ function ensureGlobalTooltip() {
 function showGlobalTooltip(anchorEl: HTMLElement, html: string) {
   const tip = ensureGlobalTooltip();
   cancelHideGlobalTooltip();
+  globalTooltipAnchor?.removeAttribute('aria-describedby');
+  globalTooltipAnchor = anchorEl;
   tip.innerHTML = html;
   tip.hidden = false;
-
-  // Position after content is set.
-  const anchor = anchorEl.getBoundingClientRect();
-  const tipRect = tip.getBoundingClientRect();
-  const pad = 8;
-
-  let left = anchor.left;
-  let top = anchor.bottom + 8;
-
-  // Clamp within viewport.
-  left = Math.max(pad, Math.min(left, window.innerWidth - tipRect.width - pad));
-
-  // If it would go below viewport, show above.
-  if (top + tipRect.height + pad > window.innerHeight) {
-    top = Math.max(pad, anchor.top - tipRect.height - 8);
-  }
-
-  tip.style.left = `${left}px`;
-  tip.style.top = `${top}px`;
+  anchorEl.setAttribute('aria-describedby', GLOBAL_TOOLTIP_ID);
+  positionTableOverlay(tip, anchorEl, 8);
 }
 
-let globalPopoverOutsideHandlerBound = false;
-let globalPopoverCloseFn: (() => void) | null = null;
+function positionTableOverlay(overlay: HTMLElement, anchorEl: HTMLElement, pad: number) {
+  // A pinch-zoomed viewport can show only part of the layout viewport.
+  const viewport = window.visualViewport;
+  const viewLeft = viewport?.offsetLeft ?? 0;
+  const viewTop = viewport?.offsetTop ?? 0;
+  const viewWidth = viewport?.width ?? window.innerWidth;
+  const viewHeight = viewport?.height ?? window.innerHeight;
+  const anchor = anchorEl.getBoundingClientRect();
+  const spaceBelow = viewTop + viewHeight - anchor.bottom - 2 * pad;
+  const spaceAbove = anchor.top - viewTop - 2 * pad;
+  overlay.style.setProperty('--overlay-width', `${viewWidth - 2 * pad}px`);
+  overlay.style.setProperty('--overlay-height', `${Math.floor(Math.max(0, spaceAbove, spaceBelow))}px`);
+  const rect = overlay.getBoundingClientRect();
+  const left = Math.max(viewLeft + pad, Math.min(anchor.left, viewLeft + viewWidth - rect.width - pad));
+  let top = anchor.bottom + pad;
+  if (rect.height > spaceBelow) {
+    top = Math.max(viewTop + pad, anchor.top - rect.height - pad);
+  }
+
+  overlay.style.left = `${left}px`;
+  overlay.style.top = `${top}px`;
+}
+
+let globalPopoverAnchor: HTMLButtonElement | null = null;
 
 function ensureGlobalPopover() {
   let pop = document.getElementById('global-popover') as HTMLDivElement | null;
@@ -2595,54 +2638,54 @@ function ensureGlobalPopover() {
   pop.className = 'global-popover';
   pop.hidden = true;
   pop.addEventListener('click', (ev) => ev.stopPropagation());
-  pop.addEventListener('mousedown', (ev) => ev.stopPropagation());
   document.body.appendChild(pop);
-
-  if (!globalPopoverOutsideHandlerBound) {
-    globalPopoverOutsideHandlerBound = true;
-    document.addEventListener('mousedown', () => { globalPopoverCloseFn?.(); });
-    document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') globalPopoverCloseFn?.(); });
-  }
+  const closeIfOutside = (ev: Event) => {
+    const target = ev.target as Node;
+    if (globalPopoverAnchor && !globalPopoverAnchor.contains(target) && !pop.contains(target)) closeGlobalPopover();
+  };
+  document.addEventListener('pointerdown', closeIfOutside);
+  document.addEventListener('focusin', closeIfOutside);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && globalPopoverAnchor) {
+      globalPopoverAnchor.focus({ preventScroll: true });
+      closeGlobalPopover();
+    }
+  });
+  window.addEventListener('hashchange', closeGlobalPopover);
   return pop;
 }
 
-function showGlobalPopover(anchorEl: HTMLElement, html: string) {
+function showGlobalPopover(anchorEl: HTMLButtonElement, html: string) {
+  closeGlobalPopover();
   const pop = ensureGlobalPopover();
+  globalPopoverAnchor = anchorEl;
+  anchorEl.setAttribute('aria-controls', pop.id);
+  anchorEl.setAttribute('aria-expanded', 'true');
   pop.innerHTML = html;
   pop.hidden = false;
 
-  const anchor = anchorEl.getBoundingClientRect();
-  const popRect = pop.getBoundingClientRect();
-  const pad = 10;
-
-  let left = anchor.left;
-  let top = anchor.bottom + 8;
-
-  left = Math.max(pad, Math.min(left, window.innerWidth - popRect.width - pad));
-  if (top + popRect.height + pad > window.innerHeight) {
-    top = Math.max(pad, anchor.top - popRect.height - 8);
-  }
-
-  pop.style.left = `${left}px`;
-  pop.style.top = `${top}px`;
+  positionTableOverlay(pop, anchorEl, 10);
+  return pop;
 }
 
 function closeGlobalPopover() {
   const pop = document.getElementById('global-popover') as HTMLDivElement | null;
   if (pop) pop.hidden = true;
-  globalPopoverCloseFn = null;
+  globalPopoverAnchor?.setAttribute('aria-expanded', 'false');
+  globalPopoverAnchor = null;
 }
 
-function ensureHeaderHelpTooltipsBound(table: HTMLTableElement) {
-  const tipHtmlFor = (which: string) => {
+function bindTableTooltips(table: HTMLTableElement) {
+  const tipHtmlFor = (el: HTMLElement) => {
+    const which = el.dataset.tip;
     if (which === 'platforms-activity') {
-      return `Runs per week over the last 12 weeks (newest week on the right).`;
+      return renderActivityPreview(deviceSeriesCache?.get(el.dataset.deviceKey));
     }
     if (which === 'platforms-coverage') {
       return `Share of the benchmarks this device can run that have a submitted result. Benchmarks the device cannot run are left out of the ratio: those reported as not supported or not applicable after an attempted run, and those requiring more qubits than the device has. Runs reported as errors still count as runnable. Hover a row for the underlying counts.`;
     }
     if (which === 'platforms-score') {
-      return `Aggregate score for the device. The current benchmark suite version is shown above the table; each device detail identifies its separate data series. Click a score cell to see the breakdown. <a href="${escapeAttr(buildPlatformsHelpHash('metriq-score'))}">Learn more</a>`;
+      return `Aggregate score for the device. Bar lengths are relative to the highest score across all platforms in the selected record mode. The current benchmark suite version is shown above the table. Each device detail identifies its data series. Click a score cell to see the breakdown. <a href="${escapeAttr(buildPlatformsHelpHash('metriq-score'))}">Learn more</a>`;
     }
     if (which === 'platforms-qubits') {
       return `Physical qubits available on this device, from its device metadata.`;
@@ -2653,13 +2696,10 @@ function ensureHeaderHelpTooltipsBound(table: HTMLTableElement) {
     return '';
   };
 
-  const bindHeaderTip = (el: HTMLElement) => {
-    if ((el as any).dataset.tipBound === '1') return;
-    const which = el.getAttribute('data-tip') || '';
-    const html = tipHtmlFor(which);
+  table.querySelectorAll<HTMLElement>('[data-tip]').forEach(el => {
+    if (el.dataset.tipBound === '1') return;
+    const html = tipHtmlFor(el);
     if (!html) return;
-    ensureGlobalTooltip();
-    el.setAttribute('aria-describedby', GLOBAL_TOOLTIP_ID);
     const show = () => showGlobalTooltip(el, html);
     const hide = () => hideGlobalTooltipSoon();
     el.addEventListener('mouseenter', show);
@@ -2667,23 +2707,9 @@ function ensureHeaderHelpTooltipsBound(table: HTMLTableElement) {
     el.addEventListener('mousemove', cancelHideGlobalTooltip);
     el.addEventListener('focus', show);
     el.addEventListener('blur', hide);
-    (el as any).dataset.tipBound = '1';
-  };
-
-  const tipEls = table.querySelectorAll<HTMLElement>('.th-help[data-tip]');
-  tipEls.forEach(bindHeaderTip);
-}
-
-function renderPlatformsProviderHeaderHtml() {
-  const has = !!(platformProviderFilter || '').trim();
-  return `
-    <button type="button" class="th-filter-btn${has ? ' is-active' : ''}" id="platform-provider-filter-btn" title="Filter by cloud provider">
-      <span class="th-filter-btn__inner">
-        <i class="fa-solid fa-filter" aria-hidden="true"></i>
-        <span class="th-filter-label">Provider</span>
-      </span>
-    </button>
-  `.trim();
+    if (el.dataset.tip === 'platforms-activity') el.addEventListener('click', show);
+    el.dataset.tipBound = '1';
+  });
 }
 
 function removeLegacyCompareColumn(table: HTMLTableElement) {
@@ -2704,60 +2730,48 @@ function removeLegacyCompareColumn(table: HTMLTableElement) {
   return removed;
 }
 
-function ensurePlatformsProviderFilterBound(table: HTMLTableElement) {
-  const btn = table.querySelector('#platform-provider-filter-btn') as HTMLButtonElement | null;
-  if (btn && !(btn as any).dataset.bound) {
-    btn.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const existing = document.getElementById('global-popover') as HTMLDivElement | null;
-      if (existing && !existing.hidden && existing.dataset.anchorId === btn.id) {
+function platformFilterValue(platform: any, field: PlatformFilter): string {
+  return field === 'manufacturer' ? platform.manufacturer || 'Unknown' : String(platform.provider || '').trim();
+}
+
+function renderPlatformFilterHeader(th: HTMLTableCellElement, field: PlatformFilter, platforms: any[], sortIcon: string) {
+  const label = th.dataset.label;
+  const current = platformFilters[field];
+  const id = `platform-${field}-filter-btn`;
+  th.innerHTML = `<button type="button" id="${id}" class="th-filter-btn${current ? ' is-active' : ''}"
+      aria-expanded="false" title="Filter by ${field}${current ? ` (${escapeHtml(current)})` : ''}">
+      <span class="th-filter-btn__inner"><i class="fa-solid fa-filter" aria-hidden="true"></i>
+        <span class="th-filter-label">${label}</span></span>
+    </button>${sortIcon}`;
+  const button = th.querySelector('button');
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (globalPopoverAnchor === button) {
+      closeGlobalPopover();
+      return;
+    }
+
+    const values = Array.from(new Set(platforms.map(p => platformFilterValue(p, field)).filter(Boolean)))
+      .sort((a, b) => a.localeCompare(b));
+    const options = ['', ...values].map(value => {
+      const selected = current.toLowerCase() === value.toLowerCase();
+      return `<button type="button" class="popover-option${selected ? ' is-active' : ''}"
+        aria-pressed="${selected}" data-${field}="${escapeHtml(value)}">${escapeHtml(value || `All ${field}s`)}</button>`;
+    }).join('');
+    const pop = showGlobalPopover(button, `
+      <div class="popover-title">${label}</div>
+      <div class="popover-options" role="group" aria-label="Filter by ${field}">${options}</div>`);
+    pop.querySelectorAll<HTMLButtonElement>('.popover-option').forEach(option => {
+      option.addEventListener('click', () => {
+        platformFilters[field] = option.dataset[field];
         closeGlobalPopover();
-        return;
-      }
-
-      const providers = Array.from(new Set(
-        (Array.isArray(platformsIndexCache) ? platformsIndexCache : [])
-          .map((p: any) => String(p?.provider || '').trim())
-          .filter((s: string) => !!s),
-      )).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-
-      const current = platformProviderFilter || '';
-      const currentLower = current.trim().toLowerCase();
-      const currentExact = providers.find((p) => p.toLowerCase() === currentLower) || '';
-      const optionsHtml = [
-        `<button type="button" class="popover-option${currentExact ? '' : ' is-active'}" data-provider="">All providers</button>`,
-        ...providers.map((p) => (
-          `<button type="button" class="popover-option${p === currentExact ? ' is-active' : ''}" data-provider="${escapeAttr(p)}">${escapeHtml(p)}</button>`
-        )),
-      ].join('');
-
-      showGlobalPopover(btn, `
-        <div class="popover-title">Provider</div>
-        <div class="popover-options"${providers.length ? '' : ' aria-disabled="true"'}>
-          ${optionsHtml}
-        </div>
-        <div class="popover-hint">Tip: click again to close.</div>
-      `.trim());
-
-      const pop = document.getElementById('global-popover') as HTMLDivElement | null;
-      if (pop) pop.dataset.anchorId = btn.id;
-
-      globalPopoverCloseFn = () => { closeGlobalPopover(); };
-
-      const optionBtns = pop?.querySelectorAll<HTMLButtonElement>('button.popover-option[data-provider]');
-      optionBtns?.forEach((b) => {
-        b.addEventListener('click', (e) => {
-          e.preventDefault();
-          platformProviderFilter = b.getAttribute('data-provider') || '';
-          updatePlatformsListHash();
-          renderPlatformsTable();
-          closeGlobalPopover();
-        });
+        updatePlatformsListHash();
+        renderPlatformsTable();
+        document.getElementById(id)?.focus({ preventScroll: true });
       });
     });
-    (btn as any).dataset.bound = '1';
-  }
+    (pop.querySelector<HTMLButtonElement>('.is-active') || pop.querySelector('button'))?.focus();
+  });
 }
 
 function renderPlatformsTable() {
@@ -2766,7 +2780,12 @@ function renderPlatformsTable() {
   // Legacy controls header (search/select) is no longer used.
   const legacyControls = document.getElementById('platform-controls');
   if (legacyControls) legacyControls.remove();
-  const platforms = Array.isArray(platformsIndexCache) ? platformsIndexCache.slice() : [];
+  const platforms = (platformsIndexCache ?? []).map((platform) => {
+    const key = getDeviceKey(platform.provider, platform.device);
+    const detail = platformDetailsCache?.get(key);
+    const metadata = detail?.current?.device_metadata ?? detail?.device_metadata;
+    return { ...platform, manufacturer: hardwareManufacturer(metadata) };
+  });
 
   // Scores shown/sorted follow the record-aggregation mode.
   const displayScores = new Map<string, number>();
@@ -2782,9 +2801,12 @@ function renderPlatformsTable() {
     }
     if (v !== undefined && Number.isFinite(v)) displayScores.set(key, Number(v));
   });
+  const maxScore = Array.from(displayScores.values()).reduce((max, score) => Math.max(max, score), 0);
 
   let wrap = document.getElementById('platforms-table-wrap') as HTMLDivElement | null;
   if (wrap) {
+    if (globalTooltipAnchor && wrap.contains(globalTooltipAnchor)) hideGlobalTooltip();
+    if (globalPopoverAnchor && wrap.contains(globalPopoverAnchor)) closeGlobalPopover();
     wrap.remove();
     wrap = null;
   }
@@ -2828,29 +2850,27 @@ function renderPlatformsTable() {
 		    table.className = 'smart-table';
 		    table.innerHTML = `
 		      <colgroup>
-		        <col style="width: 18%;" />
-		        <col style="width: 10%;" />
+		        <col style="width: 21%;" />
+		        <col style="width: 8%;" />
 		        <col style="width: 13%;" />
-		        <col style="width: 15%;" />
-		        <col style="width: 12%;" />
-		        <col style="width: 16%;" />
+		        <col style="width: 17%;" />
+		        <col style="width: 14%;" />
+		        <col style="width: 11%;" />
 		        <col style="width: 16%;" />
 		      </colgroup>
 		      <thead>
 		        <tr>
 		          <th data-col="device" data-label="Device" class="sortable">Device</th>
 		          <th data-col="num_qubits" data-label="Qubits" class="sortable"><span class="th-help" tabindex="0" data-tip="platforms-qubits">Qubits</span></th>
-		          <th data-col="provider" data-label="Provider" class="sortable">${renderPlatformsProviderHeaderHtml()}</th>
+		          <th data-col="provider" data-label="Provider" class="sortable" tabindex="0">Provider</th>
+		          <th data-col="hardware_manufacturer" data-label="Manufacturer" class="sortable" tabindex="0">Manufacturer</th>
 		          <th data-col="score" data-label="Metriq Score" class="sortable num">
 		            <span class="th-help" tabindex="0" data-tip="platforms-score">Metriq Score</span>
 		          </th>
 		          <th data-col="coverage" data-label="Coverage" class="sortable num">
 		            <span class="th-help" tabindex="0" data-tip="platforms-coverage">Coverage</span>
 		          </th>
-		          <th data-col="last_seen" data-label="Last Updated" class="sortable num">Last Updated</th>
-		          <th data-label="Recent Activity" class="activity-col">
-		            <span class="th-help" tabindex="0" data-tip="platforms-activity">Recent Activity</span>
-		          </th>
+		          <th data-col="last_seen" data-label="Last Updated" class="sortable num" tabindex="0">Last Updated</th>
 		        </tr>
 		      </thead>
 	      <tbody></tbody>`;
@@ -2858,13 +2878,11 @@ function renderPlatformsTable() {
 	    wrap.appendChild(table);
 	    container.appendChild(wrap);
 
-		    ensureHeaderHelpTooltipsBound(table);
-		    ensurePlatformsProviderFilterBound(table);
-
 			    const headCellsInit = table.querySelectorAll<HTMLTableCellElement>('thead th[data-col]');
 			    headCellsInit.forEach((th) => {
 			      th.style.cursor = 'pointer';
 			      th.addEventListener('keydown', (ev: KeyboardEvent) => {
+			        if ((ev.target as HTMLElement).closest('button')) return;
 			        if (ev.key !== 'Enter' && ev.key !== ' ') return;
 			        ev.preventDefault();
 			        th.click();
@@ -2875,7 +2893,7 @@ function renderPlatformsTable() {
 		          platformSortDir = platformSortDir === 'asc' ? 'desc' : 'asc';
 		        } else {
 		          platformSortKey = clickCol;
-		          platformSortDir = (clickCol === 'device') ? 'asc' : 'desc';
+		          platformSortDir = defaultPlatformSortDirection(clickCol);
 		        }
 	        updatePlatformsListHash();
 	        renderPlatformsTable();
@@ -2883,20 +2901,13 @@ function renderPlatformsTable() {
 	    });
 	  }
 
-	  // Provider filter header (created once above) is overwritten by sort indicators; restore and bind each render.
-	  const providerTh = table!.querySelector('thead th[data-col="provider"]') as HTMLTableCellElement | null;
-	  if (providerTh) providerTh.innerHTML = renderPlatformsProviderHeaderHtml();
-	  ensurePlatformsProviderFilterBound(table!);
-
-	  const providerTerm = (platformProviderFilter || '').toLowerCase().trim();
+	  const providerTerm = platformFilters.provider.toLowerCase();
+	  const manufacturerTerm = platformFilters.manufacturer.toLowerCase();
 	  const filtered = platforms.filter((p: any) => {
 	    const lifecycle = getPlatformLifecycle(String(p.provider || ''), String(p.device || ''), p);
 	    if (!showRetiredDevices && lifecycle?.status === 'retired') return false;
-	    if (providerTerm) {
-	      const prov = String(p.provider || '').toLowerCase();
-	      if (prov !== providerTerm) return false;
-	    }
-	    return true;
+	    return (!providerTerm || platformFilterValue(p, 'provider').toLowerCase() === providerTerm)
+	      && (!manufacturerTerm || platformFilterValue(p, 'manufacturer').toLowerCase() === manufacturerTerm);
 	  });
 
 	  filtered.sort((a: any, b: any) => {
@@ -2929,6 +2940,9 @@ function renderPlatformsTable() {
 	      const ta = Number(new Date(a.last_seen || 0));
 	      const tb = Number(new Date(b.last_seen || 0));
 	      if (ta !== tb) return (ta < tb ? -1 : 1) * dir;
+	    } else if (platformSortKey === 'hardware_manufacturer') {
+	      const order = compareManufacturers(a.manufacturer, b.manufacturer, platformSortDir);
+	      if (order) return order;
 	    } else if (platformSortKey === 'provider') {
 	      const pa = String(a.provider||'');
 	      const pb = String(b.provider||'');
@@ -2945,13 +2959,6 @@ function renderPlatformsTable() {
 	  });
 
   if (!tbody) return;
-  const maxScore = filtered.reduce((max: number, p: any) => {
-    const key = getDeviceKey(String(p.provider || ''), String(p.device || ''));
-    const scoreVal = displayScores.get(key);
-    const v = (scoreVal !== undefined && Number.isFinite(scoreVal)) ? Number(scoreVal) : Number.NEGATIVE_INFINITY;
-    return v > max ? v : max;
-  }, Number.NEGATIVE_INFINITY);
-
   const rows: string[] = [];
   filtered.forEach((p: any) => {
     const provider = String(p.provider || '');
@@ -2959,8 +2966,6 @@ function renderPlatformsTable() {
     const key = getDeviceKey(provider, device);
     const numQubits = platformQubitsCache && platformQubitsCache.get(key);
     const coverage = platformCoverageCache && platformCoverageCache.get(key);
-    const series = (deviceSeriesCache && deviceSeriesCache.get(key)) || [];
-    const spark = series.length ? renderSparkline(series) : '';
     const href = buildPlatformDetailHash(provider, device);
     const lifecycle = getPlatformLifecycle(provider, device, p);
     const isRetired = lifecycle?.status === 'retired';
@@ -2977,19 +2982,22 @@ function renderPlatformsTable() {
     const coverageTitle = coverage
       ? [`${coverage.covered} of ${coverage.runnable} runnable benchmarks submitted`, ...coverageExclusionNotes(coverage)].join(', ')
       : '';
-    const scorePct = (scoreVal !== undefined && Number.isFinite(scoreVal) && Number.isFinite(maxScore) && maxScore > 0)
-      ? Math.max(0, Math.min(100, (Number(scoreVal) / maxScore) * 100))
+    const scorePct = (scoreVal !== undefined && maxScore > 0)
+      ? Math.max(0, (scoreVal / maxScore) * 100)
       : 0;
     const lastTs = p.last_seen ? dateOnlyFormatter.format(new Date(p.last_seen)) : '';
+    const lastUpdated = lastTs && deviceSeriesCache
+      ? `<button type="button" class="activity-date" data-tip="platforms-activity" data-device-key="${escapeHtml(key)}" aria-label="${escapeHtml(`${lastTs}, recent activity for ${device}`)}">${escapeHtml(lastTs)}</button>`
+      : escapeHtml(lastTs);
     rows.push(`
       <tr${isRetired ? ' class="platform-row--retired"' : ''}>
         <td><a href="${href}">${deviceLabel}</a></td>
         <td>${numQubits !== undefined && numQubits !== null ? escapeHtml(String(numQubits)) : '—'}</td>
         <td title="${escapeAttr(provider)}">${escapeHtml(provider)}</td>
+        <td class="manufacturer">${escapeHtml(p.manufacturer || 'Unknown')}</td>
         <td class="num metriq-score" data-provider="${escapeAttr(provider)}" data-device="${escapeAttr(device)}" title="View Metriq Score breakdown"><div class="scorecell"><span class="scorecell__value">${scoreText}</span><span class="scorebar" aria-hidden="true"><span class="scorebar__fill" style="width:${scorePct.toFixed(1)}%"></span></span></div></td>
         <td class="num"${coverageTitle ? ` title="${escapeAttr(coverageTitle)}"` : ''}>${escapeHtml(coverageText)}</td>
-        <td class="num">${escapeHtml(lastTs || '')}</td>
-        <td class="activity-col">${spark}</td>
+        <td class="num">${lastUpdated}</td>
       </tr>`);
   });
   tbody.innerHTML = rows.length
@@ -3029,16 +3037,15 @@ function renderPlatformsTable() {
 			      th.innerHTML = `
 			        <span class="th-help" tabindex="0" data-tip="platforms-coverage">${escapeHtml(baseLabel)}</span>${icon}
 			      `.trim();
-			    } else if (col === 'provider') {
-			      th.innerHTML = `${renderPlatformsProviderHeaderHtml()}${icon}`;
+			    } else if (col === 'provider' || col === 'hardware_manufacturer') {
+			      renderPlatformFilterHeader(th, col === 'provider' ? 'provider' : 'manufacturer', platforms, icon);
 			    } else {
 			      th.innerHTML = `${escapeHtml(baseLabel)}${icon}`;
 			    }
 			  });
 
 		  // Sorting indicator updates overwrite header markup; re-bind tooltip triggers after update.
-		  ensureHeaderHelpTooltipsBound(table!);
-		  ensurePlatformsProviderFilterBound(table!);
+		  bindTableTooltips(table!);
 		  syncRecordModeToggle();
 		}
 
@@ -3344,13 +3351,6 @@ function uniqueValues(values: Array<Record<string, unknown>>, key: string) {
   return Array.from(seen).sort((a, b) => a.localeCompare(b));
 }
 
-// Removed native <select> multi-select population; using custom lists instead
-
-function populateFilterOptions(values) {
-  // Render custom lists with symbols based on current data
-  renderMultiLists();
-}
-
 function setupMetrics(values, config) {
   allMetricDefs = buildMetricDefs(values, config);
   if (!allMetricDefs.length) {
@@ -3405,8 +3405,7 @@ function collectMetricIdsWithValues(runs) {
 
 function refreshMetricOptions(runs) {
   let visibleDefs = allMetricDefs;
-  const restrictToBenchmark = Array.isArray(filterState.benchmark) && filterState.benchmark.length > 0 && runs.length;
-  if (restrictToBenchmark) {
+  if (runs.length) {
     const availableIds = collectMetricIdsWithValues(runs);
     visibleDefs = allMetricDefs.filter(def => availableIds.has(def.id));
     if (!visibleDefs.length) {
@@ -3479,35 +3478,29 @@ function initFilterGroupToggles() {
   });
 }
 
-function setupFilterSearchInputs() {
-  let searchTimer: ReturnType<typeof setTimeout> | null = null;
-  const handler = () => {
-    if (searchTimer) clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      renderMultiLists();
-    }, 150);
-  };
-  const benchSearch = document.getElementById('filter-search-benchmark') as HTMLInputElement | null;
-  const provSearch = document.getElementById('filter-search-provider') as HTMLInputElement | null;
-  if (benchSearch) benchSearch.addEventListener('input', handler);
-  if (provSearch) provSearch.addEventListener('input', handler);
-}
-
 function setupFilters(values) {
-  populateFilterOptions(values);
-  if (filtersInitialized) return;
+  if (filtersInitialized || !graphBenchmarkSelect || !graphConfigurationSelect) return;
+  selectedManufacturers = manufacturerOptions(values);
+  manufacturerColors = new Map(selectedManufacturers.map((name, index) =>
+    [name, name === 'Unknown' ? '#767676' : MANUFACTURER_COLORS[index % MANUFACTURER_COLORS.length]]));
+  renderManufacturerLegend();
+  document.getElementById('filter-search-manufacturer')?.addEventListener('input', renderManufacturerLegend);
+  document.getElementById('graph-provider-scope')?.addEventListener('click', () => {
+    const params = new URLSearchParams(graphHashParams());
+    params.delete('results_provider');
+    navigateToHash('#' + params.toString());
+  });
   initFilterGroupToggles();
-  setupFilterSearchInputs();
+
+  const benchmarks = uniqueValues(values, 'benchmark');
+  graphBenchmarkSelect.replaceChildren(...benchmarks.map(name => new Option(name, name)));
+  setGraphConfigurations();
+  graphBenchmarkSelect.addEventListener('change', () => {
+    setGraphConfigurations();
+    graphSelectionChanged();
+  });
+  graphConfigurationSelect.addEventListener('change', graphSelectionChanged);
   filtersInitialized = true;
-}
-
-// Device filter was removed; no-op retained previously has been deleted.
-
-function getFilteredData() {
-  const selProv = Array.isArray(filterState.provider) ? filterState.provider : [];
-  const selBench = Array.isArray(filterState.benchmark) ? filterState.benchmark : [];
-  if (selProv.length === 0 || selBench.length === 0) return [];
-  return rawBenchmarks.filter(item => selProv.includes(String(item.provider||'')) && selBench.includes(String(item.benchmark||'')));
 }
 
 function showDetailModal(returnFocus?: HTMLElement | null) {
@@ -3790,7 +3783,49 @@ function formatDateOnly(value) {
   }
 }
 
-async function renderChart(values, token, metric) {
+const deviceLabelFont = { font: 'Inter, system-ui, sans-serif', fontSize: 11, fontWeight: 500 };
+
+// Position labels in plot coordinates so panning, zooming, and resizing all trigger a fresh layout.
+function addDeviceLabels(spec) {
+  const vega = (globalThis as any).vega;
+  vega.expressionFunction('metriqDeviceLabels', placeDeviceLabels);
+  const layout = {
+    name: 'deviceLabelPositions',
+    update: `metriqDeviceLabels(data('graphRuns'), copy('x'), copy('y'), width, height, ${deviceLabelFont.fontSize})`,
+  };
+  const position = 'deviceLabelPositions[datum.datum.deviceLabelIndex]';
+  const pointMark = { from: { data: 'devicePoints_marks' }, interactive: false, aria: false, clip: true };
+  const leaders = {
+    ...pointMark,
+    type: 'rule',
+    encode: { update: {
+      x: { field: 'x' }, y: { field: 'y' },
+      x2: { signal: `${position}.leaderX` }, y2: { signal: `${position}.leaderY` },
+      stroke: { field: 'fill' },
+      strokeWidth: { value: 0.8 },
+      opacity: { signal: `${position}.leader ? 0.7 : 0` },
+    } },
+  };
+  const labels = {
+    ...pointMark,
+    name: 'deviceLabels',
+    type: 'text',
+    encode: { update: {
+      text: { field: 'datum.device' },
+      fill: { field: 'fill' },
+      font: { value: deviceLabelFont.font },
+      fontSize: { value: deviceLabelFont.fontSize },
+      fontWeight: { value: deviceLabelFont.fontWeight },
+      baseline: { value: 'top' },
+      limit: { signal: 'width' },
+      x: { signal: `${position}.x` }, y: { signal: `${position}.y` },
+      opacity: { signal: `${position}.visible ? 1 : 0` },
+    } },
+  };
+  return { ...spec, signals: [...spec.signals, layout], marks: [...spec.marks, leaders, labels] };
+}
+
+async function renderChart(values, token, metric, benchmark: string, configurationLabel: string) {
   const el = document.getElementById("chart");
   const skeletonGraph = document.getElementById("skeleton-graph");
   if (!el) {
@@ -3813,22 +3848,6 @@ async function renderChart(values, token, metric) {
     return;
   }
 
-  if (!values.length) {
-    if (token !== renderSequence) return;
-    setChartDownloadEnabled(false);
-    if (chartView) {
-      if (resizeHandler) {
-        window.removeEventListener('resize', resizeHandler);
-        resizeHandler = null;
-      }
-      chartView.finalize();
-      chartView = null;
-    }
-    el.innerHTML = '<div class="chart-empty">No benchmarks match the current filters.</div>';
-    if (skeletonGraph) skeletonGraph.style.display = "none";
-    return;
-  }
-
   if (chartView) {
     if (resizeHandler) {
       window.removeEventListener('resize', resizeHandler);
@@ -3837,7 +3856,17 @@ async function renderChart(values, token, metric) {
     chartView.finalize();
     chartView = null;
   }
-  el.innerHTML = "";
+  values = values.filter(run => run.timestamp != null && Number.isFinite(new Date(run.timestamp).getTime()));
+  if (!values.length) {
+    setChartDownloadEnabled(false);
+    el.innerHTML = '<div class="chart-empty">No scored runs match the current selection.</div>';
+    if (skeletonGraph) skeletonGraph.style.display = "none";
+    return;
+  }
+  // An older asynchronous embed may finish after the selected scale changes.
+  const plot = document.createElement('div');
+  plot.style.width = '100%';
+  el.replaceChildren(plot);
 
   const metricLabel = buildMetricLabel(metric);
   const scaleType = metric?.scale === 'log' ? 'log' : 'linear';
@@ -3846,8 +3875,14 @@ async function renderChart(values, token, metric) {
   const yMin = Math.min(...metricVals);
   const yMax = Math.max(...metricVals);
   const yPad = (yMax - yMin) * 0.1 || 1;
-  const yScale: any = { type: scaleType, nice: true, domain: [Math.max(0, yMin - yPad), yMax + yPad] };
-  const timestamps = values.map((d: any) => new Date(d.timestamp).getTime()).filter((t: number) => isFinite(t));
+  const lowerBound = scaleType === 'log' ? Math.max(yMin / 1.1, yMin - yPad) : Math.max(0, yMin - yPad);
+  const yScale: any = { type: scaleType, nice: true, domain: [lowerBound, yMax + yPad] };
+  if (metric.id === 'score' && scaleType === 'linear') {
+    // The interval selection overrides the initial domain on pan and zoom.
+    // Shift its full visible range up when it crosses zero.
+    yScale.domainRaw = { expr: 'zoom.metricValue ? clampRange(zoom.metricValue, 0, MAX_VALUE) : null' };
+  }
+  const timestamps = values.map((d: any) => new Date(d.timestamp).getTime());
   const tMin = Math.min(...timestamps);
   const tMax = Math.max(...timestamps);
   const tPad = (tMax - tMin) * 0.05 || 86400000;
@@ -3856,16 +3891,10 @@ async function renderChart(values, token, metric) {
     ? [{ filter: 'datum.metricValue > 0' }]
     : [];
 
-  // Prepare fixed scales so UI colors/shapes match chart
-  const allRuns = Array.isArray(rawBenchmarks) ? rawBenchmarks : [];
-  const providers = uniqueValues(allRuns as any, 'provider');
-  const benchmarks = uniqueValues(allRuns as any, 'benchmark');
-  providerColorMap = buildColorMap(providers);
-  benchmarkShapeMap = buildShapeMap(benchmarks);
-  const colorDomain = providers;
-  const colorRange = providers.map(p => providerColorMap.get(p) as string);
-  const shapeDomain = benchmarks;
-  const shapeRange = benchmarks.map(b => benchmarkShapeMap.get(b) as string);
+  const manufacturerColor = {
+    field: 'manufacturer', type: 'nominal', legend: null,
+    scale: { domain: Array.from(manufacturerColors.keys()), range: Array.from(manufacturerColors.values()) },
+  };
 
   const chartHeight = Math.min(420, window.innerHeight * 0.45);
 
@@ -3900,22 +3929,22 @@ async function renderChart(values, token, metric) {
       encoding: {
         y: { field: 'metricLower', type: 'quantitative', scale: yScale },
         y2: { field: 'metricUpper' },
-        color: { field: 'provider', type: 'nominal', legend: null, scale: { domain: colorDomain, range: colorRange } }
+        color: manufacturerColor
       }
     },
     // Points layer
     {
+      name: 'devicePoints',
       mark: { type: 'point', filled: true, size: 80, opacity: 0.95, stroke: '#fff', strokeWidth: 0.8 },
       encoding: {
         y: { field: 'metricValue', type: 'quantitative', title: metricLabel, scale: yScale },
-        color: { field: 'provider', type: 'nominal', legend: null, scale: { domain: colorDomain, range: colorRange } },
-        shape: { field: 'benchmark', type: 'nominal', legend: null, scale: { domain: shapeDomain, range: shapeRange } },
+        color: manufacturerColor,
         tooltip: [
           { field: 'device', title: 'Device' },
-          { field: 'provider', title: 'Provider' },
+          { field: 'manufacturer', title: 'Manufacturer' },
+          { field: 'provider', title: 'Cloud provider' },
           { field: 'benchmark', title: 'Benchmark' },
-          { field: 'num_qubits', title: 'Benchmark size (qubits)' },
-          { field: 'variantParams', title: 'Params' },
+          { field: 'configuration', title: 'Benchmark scale' },
           { field: 'metricValue', title: metricLabel, type: 'quantitative', format: tooltipFormat },
           { field: 'metricError', title: 'Error', type: 'quantitative', format: tooltipFormat },
           { field: 'timestamp', title: 'Timestamp', type: 'temporal', format: '%Y-%m-%d %H:%M' }
@@ -3924,30 +3953,9 @@ async function renderChart(values, token, metric) {
     }
   ];
 
-  // Top-performer annotation: text labels on global frontier-setting data points.
-  const annotationMark = { type: 'text' as const, align: 'left' as const, dx: 10, dy: -6, fontSize: 11, fontWeight: 600, font: 'Inter, system-ui, sans-serif', clip: true };
-  const annotationEncoding = {
-    y: { field: 'metricValue', type: 'quantitative', scale: yScale },
-    text: { field: 'device', type: 'nominal' },
-    color: { field: 'provider', type: 'nominal', legend: null, scale: { domain: colorDomain, range: colorRange } }
-  };
-  const topPerformerLayer: any[] = [
-    // Global: label points that set a new all-time high across all providers
-    {
-      transform: [
-        { sort: [{ field: 'timestamp' }], window: [{ op: 'max', field: 'metricValue', as: '_globalMax' }], frame: [null, 0] },
-        { filter: 'datum.metricValue >= datum._globalMax' },
-        { sort: [{ field: 'timestamp' }], window: [{ op: 'row_number', as: '_tieBreak' }], groupby: ['_globalMax'] },
-        { filter: 'datum._tieBreak === 1' }
-      ],
-      mark: annotationMark,
-      encoding: annotationEncoding
-    }
-  ];
-
   const spec: any = {
     $schema: 'https://vega.github.io/schema/vega-lite/v5.json',
-    description: `${metricLabel} over time`,
+    description: `${benchmark}, ${configurationLabel}. ${metricLabel} over time.`,
     width: 'container',
     height: chartHeight,
     autosize: { type: 'fit', contains: 'padding' },
@@ -3972,7 +3980,11 @@ async function renderChart(values, token, metric) {
       },
       view: { stroke: null }
     },
-    data: { values },
+    data: { name: 'graphRuns', values: values.map((run, deviceLabelIndex) => ({
+      ...run,
+      deviceLabelIndex,
+      deviceLabelWidth: (globalThis as any).vega.textMetrics.width(deviceLabelFont, run.device),
+    })) },
     transform,
     encoding: {
       x: { field: 'timestamp', type: 'temporal', title: 'Run date', axis: { format: '%Y-%m-%d' }, scale: xScale },
@@ -3989,19 +4001,37 @@ async function renderChart(values, token, metric) {
       },
       ...baseLayers,
       ...dataLayers,
-      ...topPerformerLayer
     ]
   };
       
   // Baseline device no longer emphasized in the graph; use reference line instead.
 
   try {
-    const { view } = await embed(el, spec, { actions: false, renderer: 'canvas' });
+    const { view, vgSpec } = await embed(plot, spec, { actions: false, renderer: 'canvas', patch: addDeviceLabels });
     if (token !== renderSequence) {
       view.finalize();
       return;
     }
     chartView = view;
+    chartDownload = {
+      stem: sanitizeFileStem(`metriq-${metric.id}-over-time-${benchmark}-${configurationLabel}`).slice(0, 250),
+      createView() {
+        // Freeze the live plot dimensions and zoom domains before adding the export title.
+        const vega = (globalThis as any).vega;
+        const exportSpec = {
+          ...vgSpec,
+          title: { text: benchmark, subtitle: configurationLabel, anchor: 'start', limit: { signal: 'width' } },
+          autosize: 'pad',
+          width: view.width(),
+          height: view.height(),
+          signals: vgSpec.signals.filter(signal => signal.name !== 'width'),
+          scales: vgSpec.scales.map(scale => scale.name === 'x' || scale.name === 'y'
+            ? { ...scale, domainRaw: undefined, domain: view.scale(scale.name).domain().map(Number), nice: false, zero: false }
+            : scale),
+        };
+        return new vega.View(vega.parse(exportSpec), { renderer: 'none' });
+      },
+    };
     setChartDownloadEnabled(true);
     console.info('[chart] rendering Vega view with', values.length, 'rows');
 
@@ -4045,18 +4075,21 @@ type TableState = {
   sortDir: 'asc' | 'desc';
   filterText: string;
   filterProvider: string; // 'all' or provider
+  filterManufacturer: string;
   filterDevice: string;   // 'all' or device
   filterBenchmark: string; // 'all' or benchmark
 };
 
-let tableState: TableState = {
+const DEFAULT_TABLE_STATE: TableState = {
   sortKey: 'timestamp',
   sortDir: 'desc',
   filterText: '',
   filterProvider: 'all',
+  filterManufacturer: 'all',
   filterDevice: 'all',
   filterBenchmark: 'all',
 };
+let tableState = { ...DEFAULT_TABLE_STATE };
 
 function ensureTableUI() {
   const container = document.getElementById('table-static');
@@ -4073,6 +4106,10 @@ function ensureTableUI() {
 	    <label class="smart-field">
 	      <span>Provider</span>
 	      <select id="smart-provider"><option value="all">All</option></select>
+	    </label>
+	    <label class="smart-field">
+	      <span>Manufacturer</span>
+	      <select id="smart-manufacturer"><option value="all">All</option></select>
 	    </label>
 	    <label class="smart-field">
 	      <span>Device</span>
@@ -4097,48 +4134,38 @@ function getMetricSortValue(run: any, metricId: string) {
   return Number.isFinite(v) ? v : Number.NEGATIVE_INFINITY;
 }
 
+function matchesResultsPlatformFilters(run: any): boolean {
+  return (tableState.filterProvider === 'all' || String(run.provider || '') === tableState.filterProvider)
+    && (tableState.filterManufacturer === 'all' || manufacturerLabel(run) === tableState.filterManufacturer);
+}
+
 function populateSmartFilters(values: any[]) {
-  const provSel = document.getElementById('smart-provider') as HTMLSelectElement | null;
-  const devSel = document.getElementById('smart-device') as HTMLSelectElement | null;
-  const benchSel = document.getElementById('smart-benchmark') as HTMLSelectElement | null;
-  const unique = (arr: string[]) => Array.from(new Set(arr.filter(Boolean))).sort((a,b)=>a.localeCompare(b));
-  if (provSel) {
-    const opts = unique(values.map(v => String(v.provider||'')));
-    provSel.innerHTML = '<option value="all">All</option>' + opts.map(o=>`<option value="${escapeAttr(o)}">${escapeHtml(o)}</option>`).join('');
-    provSel.value = tableState.filterProvider || 'all';
-  }
-  if (devSel) {
-    // Scope the device options to the selected provider so the Device dropdown
-    // never lists devices from a provider that isn't currently selected.
-    const provFilter = tableState.filterProvider && tableState.filterProvider !== 'all'
-      ? tableState.filterProvider
-      : null;
-    const scoped = provFilter
-      ? values.filter(v => String(v.provider||'') === provFilter)
-      : values;
-    const opts = unique(scoped.map(v => String(v.device||'')));
-    // Drop a stale device selection that no longer belongs to the chosen provider.
-    if (tableState.filterDevice && tableState.filterDevice !== 'all' && !opts.includes(tableState.filterDevice)) {
-      tableState.filterDevice = 'all';
+  const setOptions = (id: string, options: string[], selected: string) => {
+    const select = document.getElementById(id) as HTMLSelectElement | null;
+    if (select) {
+      select.replaceChildren(new Option('All', 'all'), ...options.map(value => new Option(value, value)));
+      select.value = selected;
     }
-    devSel.innerHTML = '<option value="all">All</option>' + opts.map(o=>`<option value="${escapeAttr(o)}">${escapeHtml(o)}</option>`).join('');
-    devSel.value = tableState.filterDevice || 'all';
+  };
+  const manufacturers = manufacturerOptions(values);
+  const devices = uniqueValues(values.filter(matchesResultsPlatformFilters), 'device');
+  if (tableState.filterDevice !== 'all' && !devices.includes(tableState.filterDevice)) {
+    tableState.filterDevice = 'all';
   }
-  if (benchSel) {
-    const opts = unique(values.map(v => String(v.benchmark||'')));
-    benchSel.innerHTML = '<option value="all">All</option>' + opts.map(o=>`<option value="${escapeAttr(o)}">${escapeHtml(o)}</option>`).join('');
-    benchSel.value = tableState.filterBenchmark || 'all';
-  }
+  setOptions('smart-provider', uniqueValues(values, 'provider'), tableState.filterProvider);
+  setOptions('smart-manufacturer', manufacturers, tableState.filterManufacturer);
+  setOptions('smart-device', devices, tableState.filterDevice);
+  setOptions('smart-benchmark', uniqueValues(values, 'benchmark'), tableState.filterBenchmark);
 }
 
 function applyTableFilters(values: any[]) {
   const q = (tableState.filterText || '').toLowerCase();
   return values.filter(v => {
-    if (tableState.filterProvider !== 'all' && String(v.provider||'') !== tableState.filterProvider) return false;
+    if (!matchesResultsPlatformFilters(v)) return false;
     if (tableState.filterDevice !== 'all' && String(v.device||'') !== tableState.filterDevice) return false;
     if (tableState.filterBenchmark !== 'all' && String(v.benchmark||'') !== tableState.filterBenchmark) return false;
     if (q) {
-      const blob = `${v.timestamp||''} ${v.provider||''} ${v.device||''} ${v.benchmark||''} ${v.num_qubits ?? ''} ${v.outcome ? REPORTED_OUTCOME_LABELS[v.outcome as RecordOutcome] : ''}`.toLowerCase();
+      const blob = `${v.timestamp||''} ${v.provider||''} ${manufacturerLabel(v)} ${v.device||''} ${v.benchmark||''} ${v.num_qubits ?? ''} ${v.outcome ? REPORTED_OUTCOME_LABELS[v.outcome as RecordOutcome] : ''}`.toLowerCase();
       if (!blob.includes(q)) return false;
     }
     return true;
@@ -4153,6 +4180,7 @@ function sortTableRows(values: any[]) {
     if (sortKey === 'timestamp') { av = Number(new Date(a.timestamp)); bv = Number(new Date(b.timestamp)); }
     else if (sortKey === 'num_qubits') { av = Number(a.num_qubits ?? Number.NEGATIVE_INFINITY); bv = Number(b.num_qubits ?? Number.NEGATIVE_INFINITY); }
     else if (sortKey === 'provider') { av = String(a.provider||''); bv = String(b.provider||''); }
+    else if (sortKey === 'hardware_manufacturer') return compareManufacturers(a.manufacturer, b.manufacturer, sortDir);
     else if (sortKey === 'device') { av = String(a.device||''); bv = String(b.device||''); }
     else if (sortKey === 'benchmark') { av = String(a.benchmark||''); bv = String(b.benchmark||''); }
     else if (typeof sortKey === 'string' && sortKey.startsWith('metric:')) {
@@ -4204,6 +4232,7 @@ function renderStaticTable(values: any[]) {
 	    <thead>
 	      <tr>
 	        <th data-sort="provider" class="sortable">Provider${sortIcon('provider')}</th>
+	        <th data-sort="hardware_manufacturer" class="sortable" tabindex="0">Manufacturer${sortIcon('hardware_manufacturer')}</th>
 	        <th data-sort="device" class="sortable">Device${sortIcon('device')}</th>
 	        <th data-sort="benchmark" class="sortable">Benchmark${sortIcon('benchmark')}</th>
 	        <th data-sort="num_qubits" class="sortable num"><span class="th-help" tabindex="0" data-tip="results-qubits">Benchmark size (qubits)</span>${sortIcon('num_qubits')}</th>
@@ -4247,6 +4276,7 @@ function renderStaticTable(values: any[]) {
       : '';
     tr.innerHTML = `
       <td>${escapeHtml(run.provider || '')}</td>
+      <td>${escapeHtml(manufacturerLabel(run))}</td>
       <td><a href="${deviceHref}" class="metric-link" data-role="device">${deviceLabel}</a></td>
       <td><a href="${benchHref}" class="metric-link" data-role="benchmark">${escapeHtml(run.benchmark || '')}</a>${variantBadge}</td>
       <td class="num">${run.num_qubits !== undefined && run.num_qubits !== null ? escapeHtml(String(run.num_qubits)) : '—'}</td>
@@ -4302,6 +4332,7 @@ function renderStaticTable(values: any[]) {
   // Wire filter controls (debounced text)
   const qInput = document.getElementById('smart-q') as HTMLInputElement | null;
   const provSel = document.getElementById('smart-provider') as HTMLSelectElement | null;
+  const manufacturerSel = document.getElementById('smart-manufacturer') as HTMLSelectElement | null;
   const devSel = document.getElementById('smart-device') as HTMLSelectElement | null;
   const benchSel = document.getElementById('smart-benchmark') as HTMLSelectElement | null;
   const resetBtn = document.getElementById('smart-reset') as HTMLButtonElement | null;
@@ -4314,16 +4345,17 @@ function renderStaticTable(values: any[]) {
     };
   }
   provSel && (provSel.onchange = () => { tableState.filterProvider = provSel.value; renderStaticTable(values); });
+  manufacturerSel && (manufacturerSel.onchange = () => { tableState.filterManufacturer = manufacturerSel.value; renderStaticTable(values); });
   devSel && (devSel.onchange = () => { tableState.filterDevice = devSel.value; renderStaticTable(values); });
   benchSel && (benchSel.onchange = () => { tableState.filterBenchmark = benchSel.value; renderStaticTable(values); });
   resetBtn && (resetBtn.onclick = () => {
-    tableState = { sortKey: 'timestamp', sortDir: 'desc', filterText: '', filterProvider: 'all', filterDevice: 'all', filterBenchmark: 'all' };
+    tableState = { ...DEFAULT_TABLE_STATE };
     renderStaticTable(values);
   });
 
   wrap.innerHTML = '';
   wrap.appendChild(table);
-  ensureHeaderHelpTooltipsBound(table);
+  bindTableTooltips(table);
   if (skeletonTable) skeletonTable.style.display = 'none';
 }
 
@@ -4352,15 +4384,15 @@ async function drawTable() {
 async function drawChart() {
   const token = ++renderSequence;
   setChartDownloadEnabled(false);
-  const filtered = getFilteredData();
+  const configuration = graphGroups.find(group => group.key === graphConfigurationSelect?.value);
+  const filtered = configuration?.runs.filter(matchesGraphFilters) ?? [];
   const availableMetricDefs = refreshMetricOptions(filtered);
   if (!availableMetricDefs.length) {
     return;
   }
   const metric = getActiveMetric();
   updateChartHeading(metric);
-  const dedupedRuns = dedupeRunsForDisplayWithMetric(filtered, metric.id);
-  const chartVariantSummaries = variantParamSummaries(dedupedRuns, VARIANT_BADGE_EXCLUDED_PARAMS);
+  const dedupedRuns = dedupeRunsForDisplay(filtered, recordAggMode, run => getMetricValue(run, metric.id), { singleConfiguration: true });
   const chartValues = dedupedRuns
     .map(run => {
       const metricValue = getMetricValue(run, metric.id);
@@ -4377,12 +4409,10 @@ async function drawChart() {
           metricUpper = null;
         }
       }
-      // undefined (not '') so the tooltip omits the row when there is no variant info
-      const variantParams = chartVariantSummaries.get(run) || undefined;
-      return { ...run, metricValue, metricError, metricLower, metricUpper, variantParams };
+      return { ...run, manufacturer: manufacturerLabel(run), metricValue, metricError, metricLower, metricUpper, configuration: configuration.label };
     })
     .filter(Boolean);
-  await renderChart(chartValues, token, metric);
+  await renderChart(chartValues, token, metric, graphBenchmarkSelect?.value || '', configuration?.label || '');
 }
 
 async function initBenchmarksView() {
@@ -4407,7 +4437,6 @@ async function initBenchmarksView() {
     }
     setupMetrics(rawBenchmarks, config);
     setupFilters(rawBenchmarks);
-    refreshMetricOptions(rawBenchmarks);
     await drawChart();
     await drawTable();
   } catch (err) {

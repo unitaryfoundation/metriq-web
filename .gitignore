@@ -11,6 +11,8 @@ caption-links.js
 caption-links.js.map
 dataset-metadata.js
 dataset-metadata.js.map
+graph-labels.js
+graph-labels.js.map
 platform-components.js
 platform-components.js.map
 platform-scoring.js
@@ -19,6 +21,8 @@ platform-records.js
 platform-records.js.map
 platform-route.js
 platform-route.js.map
+results-route.js
+results-route.js.map
 records.js
 records.js.map
 feed.xml

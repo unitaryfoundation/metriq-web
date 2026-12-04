@@ -2,7 +2,11 @@
 // Runs against the compiled records.js: `npm test` builds first.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { benchmarkWidthFromParams, dedupeRunsForDisplay, isProviderHidden, normalizeRecordOutcome, normalizeRecordOutcomeDetail, recordInstanceSig, variantParamSummaries, withoutHiddenProviders } from '../records.js';
+import {
+  benchmarkWidthFromParams, buildRunManufacturerLookup, compareManufacturers, dedupeRunsForDisplay, graphConfigurations,
+  isProviderHidden, normalizeRecordOutcome, normalizeRecordOutcomeDetail,
+  recordInstanceSig, variantParamSummaries, withoutHiddenProviders,
+} from '../records.js';
 
 const getScore = (run) => {
   const v = run?.metrics?.score;
@@ -17,6 +21,26 @@ const makeRun = (overrides = {}) => ({
   metrics: { score: 50 },
   rawParams: { benchmark_name: 'Linear Ramp QAOA', num_qubits: 10, shots: 1000 },
   ...overrides,
+});
+
+test('keeps reported manufacturers and fills gaps from the latest annotation for the same platform', () => {
+  const reported = (manufacturer) => ({ hardware_manufacturer: manufacturer });
+  const rows = [
+    makeRun({ timestamp: '2026-07-09T00:00:00Z', device_metadata: reported(' maker B ') }),
+    makeRun({ timestamp: '2026-07-01T00:00:00Z', device_metadata: reported('maker A') }),
+    makeRun({ timestamp: '2026-07-10T00:00:00Z', device_metadata: reported(' ') }),
+    makeRun({ provider: 'other', device_metadata: reported('maker C') }),
+    makeRun({ provider: 'other' }),
+    makeRun({ device: 'unreported', device_metadata: reported(42) }),
+  ];
+  const manufacturerFor = buildRunManufacturerLookup(rows);
+  assert.deepEqual(rows.map(manufacturerFor), ['maker B', 'maker A', 'maker B', 'maker C', 'maker C', '']);
+});
+
+test('manufacturer sorting keeps unreported devices last in both directions', () => {
+  const manufacturers = ['', 'rigetti', 'ionq', 'iqm'];
+  assert.deepEqual(manufacturers.toSorted((a, b) => compareManufacturers(a, b, 'asc')), ['ionq', 'iqm', 'rigetti', '']);
+  assert.deepEqual(manufacturers.toSorted((a, b) => compareManufacturers(a, b, 'desc')), ['rigetti', 'iqm', 'ionq', '']);
 });
 
 test('runs differing by num_qubits are all displayed (issue #26)', () => {
@@ -192,6 +216,85 @@ test('device capacity is never read as a benchmark width', () => {
   assert.equal(benchmarkWidthFromParams({ device_metadata: { num_qubits: 20 } }), null);
   assert.equal(benchmarkWidthFromParams({ benchmark_name: 'BSEQ', shots: 1000 }), null);
   assert.equal(benchmarkWidthFromParams(null), null);
+});
+
+test('graph separates LR-QAOA widths and compares devices at the same width despite different sampling', () => {
+  const q100 = makeRun({ rawParams: { num_qubits: 100, graph_type: '1D', qaoa_layers: [10] } });
+  const q10 = makeRun({ rawParams: { num_qubits: 10, graph_type: '1D', qaoa_layers: [10], shots: 1000, trials: 10 } });
+  const peer = makeRun({
+    provider: 'ibm', device: 'ibm_fez',
+    rawParams: { qaoa_layers: [10], graph_type: '1D', num_qubits: 10, shots: 500, trials: 5 },
+  });
+  const groups = graphConfigurations([q100, q10, peer]);
+  assert.deepEqual(groups.map(g => g.label), ['10 qubits', '100 qubits']);
+  assert.deepEqual(groups.map(g => g.runs), [[q10, peer], [q100]]);
+  assert.deepEqual(graphConfigurations([peer, q100, q10]).map(g => g.key), groups.map(g => g.key));
+});
+
+test('graph separates mirror circuits of equal width at different depths', () => {
+  const run = layers => makeRun({ benchmark: 'Mirror Circuits', rawParams: { width: 8, num_layers: layers } });
+  const groups = graphConfigurations([run(64), run(4)]);
+  assert.deepEqual(groups.map(g => g.label), ['8 qubits · 4 layers', '8 qubits · 64 layers']);
+});
+
+test('graph matches fixed QFT widths across schema versions and distinguishes genuine sweeps', () => {
+  const run = params => makeRun({ benchmark: 'Quantum Fourier Transform', rawParams: { method: 1, ...params } });
+  const fixed = run({ num_qubits: 12 });
+  const oldFixed = run({ min_qubits: 12, max_qubits: 12, skip_qubits: 1, error_mitigation: [], num_shots: 1000 });
+  const sweep = run({ min_qubits: 4, max_qubits: 12, skip_qubits: 4 });
+  const denseSweep = run({ min_qubits: 4, max_qubits: 12, skip_qubits: 1 });
+  const groups = graphConfigurations([fixed, oldFixed, sweep, denseSweep]);
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups.find(g => g.label === '12 qubits').runs, [fixed, oldFixed]);
+  assert.equal(new Set(groups.map(g => g.label)).size, groups.length);
+});
+
+test('a selected graph configuration shows one result per platform across schema versions', () => {
+  const oldBest = makeRun({
+    benchmark: 'Quantum Fourier Transform', rawParams: { min_qubits: 12, max_qubits: 12 },
+    timestamp: '2026-07-01T00:00:00Z', metrics: { score: 90 },
+  });
+  const recent = makeRun({
+    benchmark: 'Quantum Fourier Transform', rawParams: { num_qubits: 12 },
+    timestamp: '2026-07-10T00:00:00Z', metrics: { score: 80 },
+  });
+  const peer = { ...recent, device: 'other_device' };
+  const [{ runs }] = graphConfigurations([oldBest, recent, peer]);
+  assert.deepEqual(dedupeRunsForDisplay(runs, 'latest', getScore, { singleConfiguration: true }), [recent, peer]);
+  assert.deepEqual(dedupeRunsForDisplay(runs, 'all-time', getScore, { singleConfiguration: true }), [oldBest, peer]);
+  assert.deepEqual(dedupeRunsForDisplay(runs, 'all-time', getScore), [oldBest, recent, peer]);
+});
+
+test('graph retains other workload settings and separates known widths from unreported legacy sizes', () => {
+  const base = { benchmark: 'Linear Ramp QAOA', num_qubits: 10 };
+  const native = { ...base, rawParams: { num_qubits: 10, graph_type: 'NL' } };
+  const chain = { ...base, rawParams: { num_qubits: 10, graph_type: '1D' } };
+  const legacy = { benchmark: 'Linear Ramp QAOA', device_metadata: { num_qubits: 100 } };
+  const groups = graphConfigurations([native, chain, legacy]);
+  assert.equal(groups.length, 3);
+  assert.equal(new Set(groups.map(g => g.label)).size, groups.length);
+  assert.ok(groups.some(g => g.label.includes('1D')));
+  assert.ok(groups.some(g => g.label.includes('NL')));
+  assert.ok(!groups.some(g => g.label.includes('100')));
+  assert.equal(graphConfigurations([base])[0].label, '10 qubits');
+});
+
+test('EPLG compares the same chain and depth schedule across sampling changes', () => {
+  const run = params => makeRun({ benchmark: 'EPLG', rawParams: { num_qubits_in_chain: 100, ...params } });
+  const old = run({ lengths: [2, 4, 8], num_samples: 5 });
+  const recent = run({ lengths: [2, 4, 8], num_samples: 10, constrain_rb_offset_b: false });
+  const deeper = run({ lengths: [2, 4, 8, 16] });
+  const groups = graphConfigurations([old, recent, deeper]);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups.find(g => g.runs.includes(old)).runs, [old, recent]);
+  assert.equal(new Set(groups.map(g => g.label)).size, 2);
+});
+
+test('CLOPS circuit and shot counts are part of its timed workload', () => {
+  const run = (num_circuits, shots) => makeRun({
+    benchmark: 'CLOPS', rawParams: { num_qubits: 100, num_layers: 100, num_circuits, shots },
+  });
+  assert.equal(graphConfigurations([run(1000, 100), run(100, 100), run(1000, 10)]).length, 3);
 });
 
 test('eplg chain width gets no variant badge either', () => {

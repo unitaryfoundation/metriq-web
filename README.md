@@ -85,6 +85,8 @@ Push to `main` (or trigger `workflow_dispatch`) and GitHub Pages will publish th
 
 ## Metrics support
 
+- In Results → Graph, choose a benchmark and configuration to compare devices over time. For example, LR-QAOA has a graph for each qubit count, and Mirror Circuits distinguishes both qubit count and circuit depth. Point colors show the hardware manufacturer. Use the legend to filter manufacturers within the selected configuration.
+- Copy the graph URL to share its benchmark, configuration, manufacturer selection, and record mode. Opening the link applies those choices to the current dataset.
 - By default the app visualizes a single `score` (scalar) per run when present in the dataset (normalized from the ETL `metriq_score`). This is the only metric shown in the chart and table.
 - Raw benchmark results (per-metric values, errors, directions) are still available in the run detail modal under "Raw results".
 - `config.json` can declare `metrics` definitions (id, label, unit, scale, format). Any `metriq_score` id in config is normalized to `score`; otherwise the app falls back to whatever metrics exist in `metrics` for legacy datasets.
@@ -105,12 +107,12 @@ The full Metriq Score uses all of that device's own measurements, independently
 of the comparison peer.
 
 Arithmetic benchmark groups aggregate raw values before baseline normalization;
-harmonic groups combine normalized values. This order is also used when All-time
-mode selects a better record: its raw result, baseline, and direction move
-together before the full score and overlap are calculated separately.
+harmonic groups combine normalized values. When **Best recorded** selects a
+better record, its raw result, baseline, and direction move together before
+the full score and overlap are calculated separately.
 
 The data feed must expose component `baseline` and `direction` fields, plus
-`baseline_is_self` and row `normalization_baselines` for All-time selection.
+`baseline_is_self` and row `normalization_baselines` for **Best recorded**.
 Deploy that additive data update before this frontend. Older payloads without
 enough inputs show an unavailable Overlap Score and retain their published full
 score; the client does not approximate the missing calculation with a sum of
