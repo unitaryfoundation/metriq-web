@@ -3,17 +3,19 @@ export const PLATFORM_SORT_KEYS = [
     'coverage',
     'num_qubits',
     'provider',
+    'hardware_manufacturer',
     'device',
     'last_seen',
 ];
 export const DEFAULT_PLATFORM_LIST_ROUTE_STATE = {
     provider: '',
+    manufacturer: '',
     showRetiredDevices: true,
     sortKey: 'score',
     sortDirection: 'desc',
 };
-function defaultSortDirection(sortKey) {
-    return sortKey === 'device' ? 'asc' : 'desc';
+export function defaultPlatformSortDirection(sortKey) {
+    return sortKey === 'device' || sortKey === 'hardware_manufacturer' ? 'asc' : 'desc';
 }
 export function parsePlatformListRoute(route) {
     const requestedSortKey = String(route.platform_sort || '').trim();
@@ -24,9 +26,10 @@ export function parsePlatformListRoute(route) {
     const requestedSortDirection = String(route.platform_sort_dir || '').trim().toLowerCase();
     const sortDirection = hasValidSortKey && (requestedSortDirection === 'asc' || requestedSortDirection === 'desc')
         ? requestedSortDirection
-        : defaultSortDirection(sortKey);
+        : defaultPlatformSortDirection(sortKey);
     return {
         provider: String(route.platform_provider || '').trim(),
+        manufacturer: String(route.platform_manufacturer || '').trim(),
         showRetiredDevices: String(route.show_retired || '').trim().toLowerCase() !== 'false',
         sortKey,
         sortDirection,
@@ -37,6 +40,9 @@ export function serializePlatformListRoute(state) {
     const provider = String(state.provider || '').trim();
     if (provider)
         route.platform_provider = provider;
+    const manufacturer = String(state.manufacturer || '').trim();
+    if (manufacturer)
+        route.platform_manufacturer = manufacturer;
     if (!state.showRetiredDevices)
         route.show_retired = 'false';
     if (state.sortKey !== DEFAULT_PLATFORM_LIST_ROUTE_STATE.sortKey

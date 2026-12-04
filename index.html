@@ -160,8 +160,8 @@
           </div>
           <div class="record-toggle" role="group" aria-label="How to aggregate repeated benchmark records per device">
             <span class="record-toggle__label">Record type</span>
-            <button type="button" class="btn-mini is-current" data-record-mode="all-time" aria-pressed="true" title="Show the best all-time recorded result for each device and benchmark">All-time</button>
-            <button type="button" class="btn-mini" data-record-mode="latest" aria-pressed="false" title="Show the most recent recorded result for each device and benchmark">Latest</button>
+            <button type="button" class="btn-mini is-current" data-record-mode="all-time" aria-pressed="true" title="Show the highest recorded score for each device and benchmark configuration">Best recorded</button>
+            <button type="button" class="btn-mini" data-record-mode="latest" aria-pressed="false" title="Show the most recent recorded result for each device and benchmark configuration">Latest</button>
           </div>
           </header>
 
@@ -172,6 +172,14 @@
             <div class="chart-area">
               <div class="chart-area__head">
                 <h3 class="panel__title">Score over time</h3>
+              </div>
+              <div class="graph-selectors">
+                <label for="graph-benchmark">Benchmark
+                  <select id="graph-benchmark"></select>
+                </label>
+                <label for="graph-configuration">Configuration
+                  <select id="graph-configuration"></select>
+                </label>
               </div>
               <div class="frame-wrap">
                 <div class="skeleton" id="skeleton-graph"><div class="shimmer"></div></div>
@@ -192,33 +200,19 @@
               </div>
             </div>
             <aside class="chart-controls" aria-label="Chart filters">
-              <div class="filter-group" role="group" aria-label="Benchmark filter">
-                <button type="button" class="filter-group__toggle" aria-expanded="true" data-filter-target="benchmark">
+              <button type="button" class="btn-mini" id="graph-provider-scope" title="Show all providers" hidden></button>
+              <div class="filter-group" role="group" aria-label="Manufacturer filter">
+                <button type="button" class="filter-group__toggle" aria-expanded="true" aria-controls="filter-body-manufacturer">
                   <i class="fa-solid fa-chevron-down filter-group__chevron" aria-hidden="true"></i>
-                  <span>Benchmark</span>
-                  <span class="filter-group__count" id="benchmark-count"></span>
+                  <span>Manufacturer</span>
+                  <span class="filter-group__count" id="manufacturer-count"></span>
                 </button>
-                <div class="filter-group__body" id="filter-body-benchmark">
-                  <input type="search" class="filter-search" id="filter-search-benchmark" placeholder="Search benchmarks…" autocomplete="off" />
-                  <div id="benchmark-list" class="multi-list" aria-label="Benchmark multi-select"></div>
+                <div class="filter-group__body" id="filter-body-manufacturer">
+                  <input type="search" class="filter-search" id="filter-search-manufacturer" aria-label="Search manufacturers" placeholder="Search manufacturers…" autocomplete="off" />
+                  <div id="manufacturer-list" class="multi-list" role="group" aria-label="Manufacturers"></div>
                   <div class="multi-actions">
-                    <button type="button" class="btn-mini" id="benchmark-clear">Deselect all</button>
-                    <button type="button" class="btn-mini" id="benchmark-all">Select all</button>
-                  </div>
-                </div>
-              </div>
-              <div class="filter-group" role="group" aria-label="Cloud Provider filter">
-                <button type="button" class="filter-group__toggle" aria-expanded="true" data-filter-target="provider">
-                  <i class="fa-solid fa-chevron-down filter-group__chevron" aria-hidden="true"></i>
-                  <span>Cloud Provider</span>
-                  <span class="filter-group__count" id="provider-count"></span>
-                </button>
-                <div class="filter-group__body" id="filter-body-provider">
-                  <input type="search" class="filter-search" id="filter-search-provider" placeholder="Search providers…" autocomplete="off" />
-                  <div id="provider-list" class="multi-list" aria-label="Provider multi-select"></div>
-                  <div class="multi-actions">
-                    <button type="button" class="btn-mini" id="provider-clear">Deselect all</button>
-                    <button type="button" class="btn-mini" id="provider-all">Select all</button>
+                    <button type="button" class="btn-mini" id="manufacturer-clear">Deselect all</button>
+                    <button type="button" class="btn-mini" id="manufacturer-all">Select all</button>
                   </div>
                 </div>
               </div>

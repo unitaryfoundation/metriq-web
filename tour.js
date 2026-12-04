@@ -105,7 +105,7 @@ class MetriqTour {
                 element: '#panel-graph', // Target the graph panel
                 popover: {
                     title: 'Performance Trends',
-                    description: 'Visualize benchmark and provider performance over time',
+                    description: 'Compare device scores over time for one benchmark configuration. Point colors show the hardware manufacturer.',
                     side: 'left',
                     align: 'center'
                 },

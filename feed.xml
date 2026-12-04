@@ -4,7 +4,7 @@
         <title>Metriq Updates</title>
         <link>https://metriq.info/</link>
         <description>Latest news and product updates from Metriq.</description>
-        <lastBuildDate>Fri, 11 Sep 2026 00:00:00 GMT</lastBuildDate>
+        <lastBuildDate>Mon, 30 Nov 2026 00:00:00 GMT</lastBuildDate>
         <docs>https://validator.w3.org/feed/docs/rss2.html</docs>
         <generator>https://github.com/jpmonette/feed</generator>
         <language>en-us</language>
@@ -13,6 +13,13 @@
             <url>https://metriq.info/public/favicon.ico</url>
             <link>https://metriq.info/</link>
         </image>
+        <item>
+            <title><![CDATA[Cloud provider and hardware manufacturer now have separate columns]]></title>
+            <link>https://metriq.info/#update=2026-11-30-provider-and-manufacturer</link>
+            <guid isPermaLink="false">https://metriq.info/#update=2026-11-30-provider-and-manufacturer</guid>
+            <pubDate>Mon, 30 Nov 2026 00:00:00 GMT</pubDate>
+            <description><![CDATA[You can filter the Platforms and Results tables by who built a device or by which cloud provider supplied access. For example, a run on IonQ Forte through AWS lists IonQ as the hardware manufacturer and AWS as the cloud provider.]]></description>
+        </item>
         <item>
             <title><![CDATA[Metriq is out of beta]]></title>
             <link>https://metriq.info/#update=2026-09-11-metriq-out-of-beta</link>
