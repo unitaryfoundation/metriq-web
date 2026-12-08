@@ -41,6 +41,8 @@ jobs:
       - name: Build preview site
         if: github.event.pull_request.head.repo.fork == false && github.event.action != 'closed'
         run: npm run build:site
+        env:
+          METRIQ_PREVIEW: 'true'
 
       - name: Deploy PR preview
         if: github.event.pull_request.head.repo.fork == false

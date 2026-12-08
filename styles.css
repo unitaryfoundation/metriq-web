@@ -530,6 +530,18 @@ iframe{width:100%;height:100%;border:0;display:block;background:#fff}
 .hero.hero--pagehead{margin-bottom:16px}
 .hero__inner{display:flex;align-items:center;justify-content:space-between;gap:48px;padding:40px 0 28px}
 .hero__text .lead{margin:.85rem 0 0;color:var(--muted);max-width:720px;font-weight:400;line-height:1.65}
+.reading-links{display:flex;flex-wrap:wrap;gap:8px 20px}
+.reading-nav a,.reading-page a,.reading-footer a,.hero__text .lead a{color:var(--accent);text-underline-offset:3px}
+.reading-page h1{font-size:clamp(1.75rem,4vw,2.4rem);line-height:1.2;margin:32px 0 16px}
+.reading-page h2{font-size:1.4rem;line-height:1.35;margin:32px 0 8px}
+.reading-page p,.reading-page dl{max-width:72ch}
+.reading-page dt{font-weight:600;margin-top:12px}
+.reading-page dd{margin:2px 0 0}
+.reading-table{max-width:100%;overflow-x:auto}
+.reading-table table{border-collapse:collapse;font-size:.95rem;width:100%}
+.reading-table th,.reading-table td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--panel-strong)}
+.reading-table thead{background:var(--bg-2)}
+.reading-footer{margin-top:48px;padding-top:20px;border-top:1px solid var(--panel-strong)}
 .view-caption{margin:10px 0 28px}
 .view-caption .lead{margin:0;color:var(--muted);max-width:820px;font-weight:400;line-height:1.65}
 .view-caption .lead a{color:inherit;font-weight:500;text-decoration-line:underline;text-decoration-color:color-mix(in srgb,var(--muted) 45%,transparent);text-decoration-thickness:1px;text-underline-offset:3px;transition:color .15s ease,text-decoration-color .15s ease}

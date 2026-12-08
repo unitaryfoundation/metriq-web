@@ -4,6 +4,9 @@ on:
   push:
     branches: [ main ]
   workflow_dispatch:
+  # Measurements can change independently of this repository.
+  schedule:
+    - cron: '27 6 * * 1'
 
 permissions:
   contents: write
