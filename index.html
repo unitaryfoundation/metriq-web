@@ -3,18 +3,18 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Metriq – Quantum Benchmarks</title>
+    <title>Metriq – Quantum Computer Benchmarks</title>
     <meta
       name="description"
-      content="Community-driven quantum computing benchmarks."
+      content="Community-driven quantum computing benchmarks. Explore hardware benchmark results and compare devices using the Metriq Score."
     />
     <link rel="canonical" href="https://metriq.info/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Metriq" />
-    <meta property="og:title" content="Metriq – Quantum Benchmarks" />
+    <meta property="og:title" content="Metriq – Quantum Computer Benchmarks" />
     <meta
       property="og:description"
-      content="Community-driven quantum computing benchmarks."
+      content="Community-driven quantum computing benchmarks. Explore hardware benchmark results and compare devices using the Metriq Score."
     />
     <meta property="og:url" content="https://metriq.info/" />
     <meta
@@ -25,16 +25,19 @@
     <meta property="og:image:type" content="image/png" />
 
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Metriq – Quantum Benchmarks" />
+    <meta name="twitter:title" content="Metriq – Quantum Computer Benchmarks" />
     <meta
       name="twitter:description"
-      content="Community-driven quantum computing benchmarks."
+      content="Community-driven quantum computing benchmarks. Explore hardware benchmark results and compare devices using the Metriq Score."
     />
     <meta
       name="twitter:image"
       content="https://metriq.info/public/metriq_logo_horizontal.png"
     />
     <meta name="twitter:image:alt" content="Metriq logo" />
+    <script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"WebSite","name":"Metriq","url":"https://metriq.info/"}
+    </script>
     <script src="https://cdn.jsdelivr.net/npm/vega@5"></script>
     <script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
     <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
@@ -112,9 +115,10 @@
       <section class="hero hero--pagehead">
         <div class="hero__inner">
           <div class="hero__text">
-            <h1 class="h1">Quantum computing benchmarks</h1>
+            <h1 class="h1">Quantum computer benchmarks</h1>
             <p class="lead">
 	              Metriq is a collaborative platform maintained by <a href="https://unitary.foundation" target="_blank" rel="noopener noreferrer">Unitary Foundation</a> for community-driven quantum benchmarking that integrates benchmark execution (<a href="https://github.com/unitaryfoundation/metriq-gym" target="_blank" rel="noopener noreferrer">metriq-gym</a>), data collection (<a href="https://github.com/unitaryfoundation/metriq-data" target="_blank" rel="noopener noreferrer">metriq-data</a>), and public presentation into a unified workflow.
+              Explore the <a href="results/">benchmark results</a>.
             </p>
           </div>
         </div>
@@ -236,6 +240,7 @@
 
       <!-- Platforms view -->
       <section id="view-platforms">
+        <noscript><p>The interactive scoreboard requires JavaScript. You can read the <a href="results/">benchmark results</a> with JavaScript turned off.</p></noscript>
         <div id="platforms-container"></div>
 
         <div class="table-actions">
@@ -269,6 +274,12 @@
           <article class="insight-card">
             <h3>FAQ</h3>
             <div class="faq" role="list">
+              <details class="faq-item" role="listitem">
+                <summary class="faq-q">Where can I download the benchmark data?</summary>
+                <div class="faq-a">
+                  The <a href="https://unitaryfoundation.github.io/metriq-data/benchmark.latest.json" type="application/json">benchmark dataset (JSON)</a> contains individual runs. The <a href="https://unitaryfoundation.github.io/metriq-data/platforms/index.json" type="application/json">platform index (JSON)</a> lists provider and device IDs. Each <code>platforms/{provider}/{device}.json</code> file gives the composite Metriq Score and its breakdown, as in the <a href="https://unitaryfoundation.github.io/metriq-data/platforms/ibm/ibm_chicago.json" type="application/json">IBM Chicago record</a>.
+                </div>
+              </details>
               <details class="faq-item" role="listitem">
                 <summary class="faq-q">What if a result looks wrong?</summary>
                 <div class="faq-a">Please create an issue in the <a href="https://github.com/unitaryfoundation/metriq-data/issues" target="_blank" rel="noopener">metriq-data</a> GitHub repository.</div>

@@ -1,6 +1,7 @@
-import { cp, copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { cp, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pagePaths } from "./generate-search-pages.mjs";
 
 const rootDirectory = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -8,7 +9,8 @@ const rootDirectory = path.resolve(
 );
 const outputDirectory = path.join(rootDirectory, "build");
 const staticFiles = [
-  "index.html",
+  "robots.txt",
+  "sitemap.xml",
   "footer.html",
   "styles.css",
   "tour.css",
@@ -43,6 +45,19 @@ await Promise.all(
 );
 
 await writeFile(path.join(outputDirectory, ".nojekyll"), "");
+
+// Copy exactly the current routes, even when an older local build left other
+// generated pages in the working directory.
+for (const route of pagePaths) {
+  const source = path.join(rootDirectory, route, "index.html");
+  const destination = path.join(outputDirectory, route);
+  await mkdir(destination, { recursive: true });
+  let html = await readFile(source, "utf8");
+  if (process.env.METRIQ_PREVIEW === "true") {
+    html = html.replace("</head>", '<meta name="robots" content="noindex" />\n  </head>');
+  }
+  await writeFile(path.join(destination, "index.html"), html);
+}
 
 const pagesCname = process.env.PAGES_CNAME?.trim();
 if (pagesCname) {

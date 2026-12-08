@@ -37,3 +37,7 @@ fs.writeFileSync(file, JSON.stringify(config, null, 2));
 NODE
 
 chmod 644 "$CONFIG_FILE"
+
+if [ -n "$BENCHMARKS_URL" ]; then
+  node scripts/generate-search-pages.mjs --runtime-results
+fi
