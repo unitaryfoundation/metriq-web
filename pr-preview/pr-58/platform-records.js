@@ -1,4 +1,47 @@
+import { getDeviceKey, hardwareManufacturer, recordInstanceSig } from './records.js';
+import { extractPlatformCoverage, extractPlatformNumQubits } from './platform-components.js';
 import { calculateMetriqScore } from './platform-scoring.js';
+// ---- Record-mode adjustment for platform Metriq scores ----
+// The published platform score is built from the latest record per benchmark
+// instance. In 'all-time' mode, replace each component's normalized value with
+// the best one among duplicate records of the same benchmark instance in the
+// suite data, then recompute using the canonical benchmark aggregation.
+// Duplicate records are identified by matching benchmark params, ignoring
+// sampling-effort settings (recordInstanceSig in records.ts).
+export function getRunGroupKey(provider, device, benchmark) {
+    return `${provider}::${device}::${benchmark}`;
+}
+export function buildBenchmarkRunIndex(runs) {
+    const index = new Map();
+    runs.forEach((run) => {
+        const key = getRunGroupKey(String(run?.provider || ''), String(run?.device || ''), String(run?.benchmark || ''));
+        if (!index.has(key))
+            index.set(key, []);
+        index.get(key).push({ run, sig: recordInstanceSig(run?.rawParams) });
+    });
+    return index;
+}
+export function getNormalizedBaselineKey(provider, device) {
+    if (typeof provider !== 'string' || typeof device !== 'string' || !provider.trim() || !device.trim())
+        return null;
+    return getDeviceKey(provider.trim().toLowerCase(), device.trim().toLowerCase());
+}
+export function normalizePlatformLifecycle(value) {
+    if (!value || typeof value !== 'object')
+        return null;
+    const status = typeof value.status === 'string' ? value.status.trim().toLowerCase() : '';
+    const effectiveAt = typeof value.effective_at === 'string' ? value.effective_at.trim() : '';
+    const sourceUrl = typeof value.source_url === 'string' ? value.source_url.trim() : '';
+    const sourceLabel = typeof value.source_label === 'string' ? value.source_label.trim() : '';
+    if (!status)
+        return null;
+    return {
+        status,
+        effective_at: effectiveAt || null,
+        source_url: sourceUrl || null,
+        source_label: sourceLabel || null,
+    };
+}
 function finiteNumber(value) {
     if (typeof value !== 'number' && typeof value !== 'string')
         return null;
@@ -42,7 +85,7 @@ export function adjustMetriqScoreForRecords(detail, runsIndex) {
             : component?.normalized_timestamp ?? component?.timestamp ?? component?.raw_timestamp;
         if (!anchorTs)
             continue;
-        const entries = runsIndex.get(`${provider}::${device}::${String(component?.group || '')}`);
+        const entries = runsIndex.get(getRunGroupKey(provider, device, String(component?.group || '')));
         if (!Array.isArray(entries))
             continue;
         const anchors = entries.filter((entry) => entry?.run?.timestamp === anchorTs);
@@ -111,4 +154,27 @@ export function adjustMetriqScoreForRecords(detail, runsIndex) {
         adjustedComponents[name] = adjusted;
     }
     return { ...detail, metriq_score: { ...score, value, components: adjustedComponents } };
+}
+// A null index selects the published (Latest) score. Best recorded uses the
+// complete run history, including runs outside the recent measurements table.
+export function platformTableRows(platforms, details, runs) {
+    return platforms.map(platform => {
+        const detail = details?.get(getDeviceKey(platform.provider, platform.device));
+        const selected = runs ? adjustMetriqScoreForRecords(detail, runs) : detail;
+        return {
+            ...platform,
+            manufacturer: hardwareManufacturer(detail?.current?.device_metadata ?? detail?.device_metadata),
+            numQubits: extractPlatformNumQubits(detail),
+            coverage: extractPlatformCoverage(detail),
+            score: finiteNumber(selected?.metriq_score?.value),
+        };
+    });
+}
+export function comparePlatformScores(a, b, direction = 'desc') {
+    const left = a.score ?? Number.NEGATIVE_INFINITY;
+    const right = b.score ?? Number.NEGATIVE_INFINITY;
+    if (left !== right)
+        return (left < right ? -1 : 1) * (direction === 'asc' ? 1 : -1);
+    return String(a.provider || '').localeCompare(String(b.provider || ''))
+        || String(a.device || '').localeCompare(String(b.device || ''));
 }
