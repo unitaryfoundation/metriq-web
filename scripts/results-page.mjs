@@ -1,56 +1,25 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { graphConfigurations, withoutHiddenProviders } from '../records.js';
+import { normalizeDatasetGeneratedDate } from '../dataset-metadata.js';
+import { benchmarkWidthFromParams, graphConfigurations, withoutHiddenProviders } from '../records.js';
+import { renderLeaderboard } from './leaderboard.mjs';
 import { escapeHtml, renderSearchPage, siteOrigin } from './search-page.mjs';
 
 const interactiveResults = '../#view=results&results_tab=table&records=latest';
+const paperUrl = 'https://arxiv.org/abs/2603.08680';
 const description = 'Explore quantum computer benchmark results from Metriq. Find device measurements, benchmark configurations, normalized scores and the public dataset.';
-// Keys match the benchmark names used by the public feed and dashboard links.
-const benchmarks = new Map([
-  ['BSEQ', {
-    name: 'Bell State Effective Qubits (BSEQ)',
-    summary: 'Metriq tests pairs of qubits for entanglement, then counts the qubits in the largest group linked by pairs that pass.',
-    measurement: ['largest_connected_size', 'qubits in the largest connected group'],
-  }],
-  ['CLOPS', {
-    name: 'Circuit Layer Operations per Second (CLOPS)',
-    summary: 'A layer groups operations that can run at the same time. CLOPS measures how many layers the system runs per second.',
-    measurement: ['clops_score', 'circuit layer operations per second'],
-  }],
-  ['EPLG', {
-    name: 'Error per Layered Gate (EPLG)',
-    summary: 'EPLG estimates the error per two-qubit gate when gates run in parallel along a chain of qubits. A lower error rate is better.',
-  }],
-  ['Linear Ramp QAOA', {
-    name: 'Linear-Ramp Quantum Approximate Optimization Algorithm (LR-QAOA)',
-    summary: 'In this Max-Cut test, the device tries to split a network into two groups so the links between them carry as much total weight as possible.',
-    measurement: ['score', 'mean effective approximation ratio'],
-  }],
-  ['Mirror Circuits', {
-    name: 'Mirror Circuits',
-    summary: 'A mirror circuit pairs a sequence of operations with its reverse. Polarization measures how often the device produces the expected pattern of zeros and ones, adjusted for chance.',
-    measurement: ['polarization', 'polarization'],
-  }],
-  ['QML Kernel', {
-    name: 'Quantum Machine Learning (QML) Kernel',
-    summary: 'A quantum kernel measures how similar two data points are. When a point is compared with itself, all qubits should read zero. Accuracy is how often that happens.',
-    measurement: ['accuracy_score', 'accuracy'],
-  }],
-  ['Quantum Fourier Transform', {
-    name: 'Quantum Fourier Transform (QFT)',
-    summary: 'Fidelity measures how closely the circuit’s output matches the ideal result. In Metriq Score 1.0, the circuit uses the Fourier transform to add one to a number.',
-    measurement: ['accuracy_score', 'fidelity'],
-  }],
-  ['WIT', {
-    name: 'Wormhole-Inspired Teleportation (WIT)',
-    summary: 'This test uses a teleportation circuit to transfer information between qubits. It records how often the output qubit reads 1.',
-    measurement: ['expectation_value', 'output-one probability'],
-  }],
-]);
 const rawNumber = new Intl.NumberFormat('en', { maximumSignificantDigits: 5 });
 
 function hasMeasurement(value) {
   return Array.isArray(value) ? value.some(hasMeasurement) : Number.isFinite(value);
+}
+
+function measuredBenchmark(row) {
+  const name = row?.params?.benchmark_name ?? row?.job_type;
+  if (typeof name !== 'string' || !name.trim()) return null;
+  if (row.outcome != null && row.outcome !== 'completed') return null;
+  const fields = Object.keys(row.results ?? {}).filter(field => hasMeasurement(row.results[field]));
+  return fields.length ? { name, fields } : null;
 }
 
 function recentFirst(a, b) {
@@ -61,20 +30,55 @@ function recentFirst(a, b) {
     || JSON.stringify(a.row).localeCompare(JSON.stringify(b.row), 'en');
 }
 
-export function summarizeRuns(feed, config) {
+// Match metriq-data's UTC interpretation of older timestamps without an offset.
+function timestampWithZone(timestamp) {
+  return /(?:Z|[+-]\d\d:\d\d)$/i.test(timestamp) ? timestamp : timestamp + 'Z';
+}
+
+// The download includes historical runs, simulators and recorded attempts
+// that do not appear in the table of recent hardware measurements.
+function datasetMetadata(feed, lastModified) {
+  let firstDate;
+  let lastDate;
+  const fieldsByBenchmark = new Map();
+  for (const row of feed) {
+    if (typeof row?.timestamp !== 'string') continue;
+    const date = normalizeDatasetGeneratedDate(timestampWithZone(row.timestamp.trim()));
+    if (!date) continue;
+    if (!firstDate || date < firstDate) firstDate = date;
+    if (!lastDate || date > lastDate) lastDate = date;
+
+    const benchmark = measuredBenchmark(row);
+    if (!benchmark) continue;
+    if (!fieldsByBenchmark.has(benchmark.name)) fieldsByBenchmark.set(benchmark.name, new Set());
+    const fields = fieldsByBenchmark.get(benchmark.name);
+    for (const field of benchmark.fields) fields.add(field);
+  }
+  const updated = new Date(Date.parse(lastModified));
+  const names = [...fieldsByBenchmark.keys()].sort();
+  const variableMeasured = names.flatMap(benchmark =>
+    [...fieldsByBenchmark.get(benchmark)].sort().map(name => ({
+      '@type': 'PropertyValue', name, measurementTechnique: benchmark,
+    })));
+  return {
+    dateModified: Number.isFinite(updated.getTime()) ? updated.toISOString().slice(0, 10) : undefined,
+    temporalCoverage: firstDate === lastDate ? firstDate : `${firstDate}/${lastDate}`,
+    keywords: ['quantum computer benchmarks', 'quantum hardware', 'Metriq', ...names],
+    variableMeasured: variableMeasured.length ? variableMeasured : undefined,
+  };
+}
+
+export function summarizeRuns(feed, config, lastModified) {
   const latestByBenchmark = new Map();
   const devices = new Map();
   for (const row of withoutHiddenProviders(feed, config)) {
-    const benchmark = row?.params?.benchmark_name ?? row?.job_type;
-    if (![benchmark, row?.provider, row?.device, row?.timestamp].every(value => typeof value === 'string' && value.trim())) continue;
-    if (row.outcome != null && row.outcome !== 'completed') continue;
+    const benchmark = measuredBenchmark(row)?.name;
+    if (!benchmark || ![row.provider, row.device, row.timestamp].every(value => typeof value === 'string' && value.trim())) continue;
     if (row.provider.trim().toLowerCase() === 'local' || row.device_metadata?.simulator === true) continue;
-    if (!Object.values(row.results ?? {}).some(hasMeasurement)) continue;
 
-    // Match metriq-data's UTC interpretation of older timestamps without an offset.
-    const timestamp = /(?:Z|[+-]\d\d:\d\d)$/i.test(row.timestamp) ? row.timestamp : row.timestamp + 'Z';
+    const timestamp = timestampWithZone(row.timestamp.trim());
+    if (!normalizeDatasetGeneratedDate(timestamp)) continue;
     const time = Date.parse(timestamp);
-    if (!Number.isFinite(time)) continue;
     // The exported timestamps can distinguish runs within the same millisecond.
     const subMillisecond = (timestamp.match(/\.\d{3}(\d+)/)?.[1] ?? '').padEnd(6, '0');
     const run = { benchmark, row, time, subMillisecond };
@@ -84,7 +88,7 @@ export function summarizeRuns(feed, config) {
     devices.get(row.provider).add(row.device);
   }
   const runs = [...latestByBenchmark.keys()].sort().map(benchmark => latestByBenchmark.get(benchmark));
-  return { runs, devices };
+  return { runs, devices, dataset: datasetMetadata(feed, lastModified) };
 }
 
 function tableLink(filters) {
@@ -95,26 +99,14 @@ function tableLink(filters) {
   return '../#' + escapeHtml(route.toString());
 }
 
-function measurementCell(benchmark, row) {
-  const width = row.params?.num_qubits_in_chain;
-  const [field, label] = benchmark === 'EPLG'
-    ? [`eplg_${width}`, `error per layered gate at ${width} qubits`]
-    : benchmarks.get(benchmark)?.measurement ?? ['score', 'benchmark score'];
-  const value = row.results[field];
-  if (!Number.isFinite(value)) return 'See run details';
-  return `<data value="${value}">${rawNumber.format(value)}</data> ${escapeHtml(label)}`;
-}
-
-function workload(benchmark, params) {
-  const [configuration] = graphConfigurations([{ benchmark, rawParams: params }]);
-  const fields = [configuration.label];
-  if (benchmark === 'Linear Ramp QAOA') {
-    if (params.graph_type) fields.push(`${params.graph_type} graph`);
-    if (Array.isArray(params.qaoa_layers)) fields.push(`${params.qaoa_layers.join(', ')} layers`);
-  }
-  if (benchmark === 'CLOPS' && params.mode) fields.push(params.mode);
-  if (benchmark === 'Quantum Fourier Transform' && params.method != null) fields.push(`method ${params.method}`);
-  return fields.join(' · ');
+function measurementCell(results) {
+  const format = value => `<data value="${value}">${rawNumber.format(value)}</data>`;
+  // Gym's optional scalar score is distinct from the normalized metriq_score.
+  if (Number.isFinite(results.score)) return format(results.score);
+  return Object.entries(results)
+    .filter(([, value]) => Number.isFinite(value))
+    .map(([field, value]) => `${format(value)} ${escapeHtml(field)}`)
+    .join('<br>') || 'See run details';
 }
 
 function renderRow({ benchmark, row, time }) {
@@ -122,13 +114,17 @@ function renderRow({ benchmark, row, time }) {
     results_provider: row.provider, results_device: row.device,
     results_benchmark: benchmark, results_timestamp: row.timestamp,
   });
+  const [workload] = graphConfigurations([{
+    benchmark, rawParams: row.params, num_qubits: benchmarkWidthFromParams(row.params),
+  }]);
   const score = row.metriq_score?.value ?? row.metriq_score;
   const date = new Date(time).toISOString().slice(0, 10);
   return `<tr>
     <th scope="row"><a href="${link}">${escapeHtml(benchmark)}</a></th>
     <td>${escapeHtml(row.device)}</td>
     <td>${escapeHtml(row.provider)}</td>
-    <td>${escapeHtml(workload(benchmark, row.params ?? {}))}</td><td>${measurementCell(benchmark, row)}</td>
+    <td>${escapeHtml(workload.label)}</td>
+    <td class="raw-result">${measurementCell(row.results)}</td>
     <td>${Number.isFinite(score) ? score.toFixed(2) : 'Unavailable'}</td>
     <td><time datetime="${date}">${date}</time></td>
   </tr>`;
@@ -136,8 +132,8 @@ function renderRow({ benchmark, row, time }) {
 
 function measurementsTable(runs) {
   const headings = [
-    'Benchmark', 'Device', 'Access provider', 'Workload', 'Raw measurement',
-    'Published run score', 'Run date (UTC)',
+    'Benchmark', 'Device', 'Access provider', 'Workload size', 'Raw result',
+    'Normalized run score', 'Run date (UTC)',
   ];
   return `<div class="reading-table" role="region" aria-label="Recent measurements" tabindex="0">
     <table>
@@ -145,18 +141,6 @@ function measurementsTable(runs) {
       <tbody>${runs.map(renderRow).join('\n')}</tbody>
     </table>
   </div>`;
-}
-
-function benchmarkGuide(runs) {
-  const entries = runs.map(({ benchmark }) => benchmarks.get(benchmark)).filter(Boolean);
-  if (!entries.length) return '';
-  return `<section aria-labelledby="benchmark-guide">
-    <h2 id="benchmark-guide">What each benchmark measures</h2>
-    <dl class="benchmark-descriptions">
-      ${entries.map(({ name, summary }) =>
-        `<div><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(summary)}</dd></div>`).join('\n')}
-    </dl>
-  </section>`;
 }
 
 function renderDevices(devices) {
@@ -169,6 +153,9 @@ function renderDevices(devices) {
 
 export async function writeResultsPage(outputDirectory, snapshot, config) {
   const runs = snapshot?.runs ?? [];
+  const { temporalCoverage, dateModified } = snapshot?.dataset ?? {};
+  const coverage = temporalCoverage ? ` The download covers runs dated ${temporalCoverage.replace('/', ' through ')} (UTC).` : '';
+  const modified = dateModified ? ` The data file was last updated on ${dateModified}.` : '';
   const source = '<a href="https://github.com/unitaryfoundation/metriq-data">metriq-data</a>';
   const download = snapshot ? ` <a href="${escapeHtml(config.benchmarksUrl)}">Download the benchmark dataset (JSON)</a>.` : '';
   const documentation = config.gymDocsUrl
@@ -177,15 +164,12 @@ export async function writeResultsPage(outputDirectory, snapshot, config) {
   let summary = snapshot ? '<p>This dataset contains no completed hardware runs with measurements.</p>' : '';
   if (runs.length) {
     const latestDate = new Date(Math.max(...runs.map(run => run.time))).toISOString().slice(0, 10);
-    const guide = benchmarkGuide(runs);
-    const guideLink = guide ? ' <a href="#benchmark-guide">See what each benchmark measures</a>.' : '';
     summary = `<section aria-labelledby="sample-heading">
       <h2 id="sample-heading">Recent measurements by benchmark</h2>
-      <p>This snapshot shows the most recent completed hardware run with measurements for each benchmark, through <time datetime="${latestDate}">${latestDate}</time>. Select a benchmark to open its matching run in the interactive table.${guideLink}</p>
+      <p>This snapshot shows the most recent completed hardware run with measurements for each benchmark, through <time datetime="${latestDate}">${latestDate}</time>. Select a benchmark to open its matching run in the interactive table.</p>
       ${measurementsTable(runs)}
-      <p>The run score is the published normalized score for that benchmark. A score of 100 matches its reference. When a run has no published score, its raw measurements are still available in the run details. Compare scores within the same benchmark, configuration and data series.</p>
+      <p>The raw result is the benchmark’s own score or its individual values, labeled as in the dataset. A normalized run score of 100 matches the benchmark’s reference. Compare scores within the same benchmark, configuration and data series.</p>
     </section>
-    ${guide}
     <section aria-labelledby="devices-heading">
       <h2 id="devices-heading">Browse by device</h2>
       <p>Choose a device to see its results. Devices are grouped by the provider used to access them.</p>
@@ -193,16 +177,21 @@ export async function writeResultsPage(outputDirectory, snapshot, config) {
     </section>`;
   }
   const body = `<h1>Quantum computer benchmark results</h1>
-    <p>Explore measurements submitted by the Metriq community. The <a href="${escapeHtml(interactiveResults)}">interactive results table</a> lets you filter by benchmark, device and access provider. Open a row to inspect the run parameters and raw results.</p>
+    <p>Explore ${runs.length ? '<a href="#sample-heading">recent measurements</a>' : 'measurements'} submitted by the Metriq community. The <a href="${escapeHtml(interactiveResults)}">interactive results table</a> lets you filter by benchmark, device and access provider.</p>
+    ${snapshot?.leaderboard ? renderLeaderboard(snapshot.leaderboard) : ''}
     ${summary}
     <h2>About the data</h2>
-    <p>The public dataset is maintained in ${source} and released under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> except where otherwise noted.${download}${documentation}</p>`;
+    <p>The public dataset is maintained in ${source} and released under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> except where otherwise noted.${coverage}${modified}${download}</p>
+    <p>The <a href="${paperUrl}">Metriq paper (arXiv:2603.08680)</a> explains how the benchmarks are scored.${documentation}</p>`;
   const structuredData = snapshot && URL.canParse(config.benchmarksUrl) ? {
     '@context': 'https://schema.org',
     '@type': 'Dataset',
     name: 'Metriq quantum computer benchmark results',
     description: 'Community-contributed quantum computer benchmark runs with device and provider identifiers, timestamps, workload parameters and benchmark measurements.',
     url: siteOrigin + '/results/',
+    ...snapshot.dataset,
+    isAccessibleForFree: true,
+    citation: paperUrl,
     license: 'https://creativecommons.org/licenses/by/4.0/',
     publisher: { '@type': 'Organization', name: 'Unitary Foundation', url: 'https://unitary.foundation/' },
     distribution: { '@type': 'DataDownload', contentUrl: config.benchmarksUrl, encodingFormat: 'application/json' },

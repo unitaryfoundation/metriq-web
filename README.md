@@ -85,9 +85,9 @@ Push to `main` (or trigger `workflow_dispatch`) and GitHub Pages will publish th
 
 ### Search and benchmark results
 
-The homepage links to `/results/`, an HTML snapshot showing the latest measured hardware run for each benchmark. The build reads the public feed configured by `benchmarksUrl` in `data/config.json`. The interactive dashboard loads the feed on each visit.
+The homepage links to `/results/`, an HTML snapshot of the Metriq Score leaderboard and the latest measured hardware run for each benchmark. The build reads `benchmarksUrl`, `platformsIndexUrl` and the indexed platform details. It uses the dashboard’s **Best recorded** scoring and coverage calculations. The interactive dashboard loads the data on each visit, so a new upload can appear there before the next site build.
 
-To reproduce a build offline, use a local copy of that feed, for example `METRIQ_RESULTS_FILE=../metriq-data/dist/benchmark.latest.json npm run build:site`. Serve `build/` to inspect the published layout. PR previews use relative navigation, production canonical URLs, and a `noindex` directive.
+To reproduce a build offline, run `METRIQ_RESULTS_FILE=../metriq-data/dist/benchmark.latest.json npm run build:site`. Keep the matching `platforms/` directory alongside the feed to include the leaderboard. A standalone feed still generates the measurements table. Serve `build/` to inspect the published layout. PR previews use relative navigation, production canonical URLs, and a `noindex` directive.
 
 After deployment, submit `https://metriq.info/sitemap.xml` in the verified Google Search Console property. Use URL Inspection on the homepage and `/results/`. In the Performance report, filter by the query `quantum computer benchmarks` and compare impressions, clicks, and average position over equal periods before and after deployment.
 

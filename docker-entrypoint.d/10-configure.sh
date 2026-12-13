@@ -38,6 +38,6 @@ NODE
 
 chmod 644 "$CONFIG_FILE"
 
-if [ -n "$BENCHMARKS_URL" ]; then
+if [ -n "$BENCHMARKS_URL" ] || [ -n "$PLATFORMS_INDEX_URL" ]; then
   node scripts/generate-search-pages.mjs --runtime-results
 fi

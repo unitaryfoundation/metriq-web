@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
   # Measurements can change independently of this repository.
   schedule:
+    # Monday at 06:27 UTC avoids the usual GitHub Actions traffic spike at the top of the hour.
     - cron: '27 6 * * 1'
 
 permissions:

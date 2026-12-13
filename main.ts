@@ -1,8 +1,8 @@
 import {
-  RecordAggMode, RecordOutcome, recordInstanceSig, dedupeRunsForDisplay, graphConfigurations, variantParamSummaries,
+  RecordAggMode, RecordOutcome, benchmarkRecord, dedupeRunsForDisplay, graphConfigurations, variantParamSummaries,
   isProviderHidden, withoutHiddenProviders, normalizeRecordOutcome, normalizeRecordOutcomeDetail,
-  benchmarkWidthFromParams, parseNumQubits, compareManufacturers, getDeviceKey,
-  hardwareManufacturer, buildRunManufacturerLookup,
+  parseNumQubits, compareManufacturers, getDeviceKey,
+  buildRunManufacturerLookup,
 } from './records.js';
 import { placeDeviceLabels } from './graph-labels.js';
 import { graphRouteParams, manufacturersFromRoute } from './results-route.js';
@@ -10,7 +10,10 @@ import { normalizeDatasetGeneratedDate } from './dataset-metadata.js';
 import { bindCaptionLinks, syncCaptionRecordMode } from './caption-links.js';
 import { defaultPlatformSortDirection, parsePlatformListRoute, serializePlatformListRoute } from './platform-route.js';
 import { calculateOverlapScores } from './platform-scoring.js';
-import { adjustMetriqScoreForRecords } from './platform-records.js';
+import {
+  adjustMetriqScoreForRecords, BenchmarkRunIndex, buildBenchmarkRunIndex, comparePlatformScores,
+  getNormalizedBaselineKey, getRunGroupKey, normalizePlatformLifecycle, platformTableRows,
+} from './platform-records.js';
 import type { PlatformSortDirection, PlatformSortKey } from './platform-route.js';
 import {
   buildMetriqGymDispatchInstructions,
@@ -24,7 +27,10 @@ import {
   PlatformScoreComponentAvailability,
   resolveMetriqGymSuiteMetadata,
   resolveMetriqGymSuiteDispatch,
-  summarizePlatformCoverage,
+  deviceMetadataNumQubits,
+  extractPlatformCoverage,
+  formatPlatformCoverage,
+  renderPlatformScoreCell,
   sortPlatformScoreComponents,
 } from './platform-components.js';
 
@@ -100,7 +106,6 @@ let docsLoaded = false;
 let platformsIndexCache: any[] | null = null;
 let platformsIndexByKeyCache: Map<string, any> | null = null;
 let platformScoresCache: Map<string, number> | null = null;
-let platformQubitsCache: Map<string, number> | null = null;
 type BaselinePlatform = {
   provider: string;
   device: string;
@@ -112,7 +117,6 @@ type PlatformSubmissionAction = {
   device: string;
   instructions: MetriqGymDispatchInstructions;
 };
-let platformCoverageCache: Map<string, PlatformCoverage> | null = null;
 let platformDetailsCache: Map<string, any> | null = null;
 let platformSortKey: PlatformSortKey = 'score';
 let platformSortDir: PlatformSortDirection = 'desc';
@@ -156,10 +160,6 @@ function setPublishedBaseline(value: any) {
     : null;
 }
 
-function getNormalizedBaselineKey(provider: string, device: string) {
-  return getDeviceKey(provider.trim().toLowerCase(), device.trim().toLowerCase());
-}
-
 function warnIfPublishedBaselineMissing(platforms: any[]) {
   if (!baselinePlatform) return;
   const baselineKey = getNormalizedBaselineKey(baselinePlatform.provider, baselinePlatform.device);
@@ -169,21 +169,6 @@ function warnIfPublishedBaselineMissing(platforms: any[]) {
   if (!hasMatch) {
     console.warn('[platforms] published baseline does not match any platform in the index:', baselinePlatform);
   }
-}
-
-function normalizePlatformLifecycle(value: any) {
-  if (!value || typeof value !== 'object') return null;
-  const status = typeof value.status === 'string' ? value.status.trim().toLowerCase() : '';
-  const effectiveAt = typeof value.effective_at === 'string' ? value.effective_at.trim() : '';
-  const sourceUrl = typeof value.source_url === 'string' ? value.source_url.trim() : '';
-  const sourceLabel = typeof value.source_label === 'string' ? value.source_label.trim() : '';
-  if (!status) return null;
-  return {
-    status,
-    effective_at: effectiveAt || null,
-    source_url: sourceUrl || null,
-    source_label: sourceLabel || null,
-  };
 }
 
 function setPlatformsIndexCache(platforms: any[]) {
@@ -538,7 +523,7 @@ tabTable?.addEventListener("click", () => openResultsTab("table"));
 let recordAggMode: RecordAggMode = 'all-time';
 // Runs indexed by provider::device::benchmark, with per-run instance
 // signatures precomputed, so score adjustments avoid rescanning all runs.
-let benchmarkRunsByGroup: Map<string, Array<{ run: any; sig: string }>> | null = null;
+let benchmarkRunsByGroup: BenchmarkRunIndex | null = null;
 
 // Params that already have a dedicated display slot, so badges omit them.
 const VARIANT_BADGE_EXCLUDED_PARAMS = ['benchmark_name', 'num_qubits', 'max_qubits', 'width', 'num_qubits_in_chain'];
@@ -1374,55 +1359,6 @@ async function loadPlatformsIndex() {
   return platformsPromise;
 }
 
-function extractPlatformNumQubits(detail: any): number | null {
-  const md = detail?.current?.device_metadata ?? detail?.device_metadata ?? null;
-  const candidates = [
-    md?.num_qubits,
-    md?.max_qubits,
-    md?.qubits,
-    md?.width,
-    detail?.num_qubits,
-    detail?.numQubits,
-  ];
-  for (const c of candidates) {
-    const n = parseNumQubits(c);
-    if (n !== null) return n;
-  }
-  const comps = detail?.metriq_score?.components;
-  if (comps && typeof comps === 'object') {
-    const vals = Object.values(comps as Record<string, any>);
-    let max: number | null = null;
-    for (const v of vals) {
-      const n = parseNumQubits(v?.num_qubits ?? v?.max_qubits ?? v?.qubits ?? v?.width);
-      if (n !== null) max = max === null ? n : Math.max(max, n);
-    }
-    return max;
-  }
-  return null;
-}
-
-function deviceMetadataNumQubits(detail: any): number | null {
-  // Only trust the device's own reported qubit count for capability checks,
-  // never a value inferred from benchmark component fields.
-  const md = detail?.current?.device_metadata ?? detail?.device_metadata ?? null;
-  for (const candidate of [md?.num_qubits, md?.max_qubits, md?.qubits, md?.width]) {
-    const n = parseNumQubits(candidate);
-    if (n !== null) return n;
-  }
-  return null;
-}
-
-function extractPlatformCoverage(detail: any): PlatformCoverage | null {
-  // Shares its resolution with the per-component status chips, so the Coverage
-  // percentage always matches what the detail page shows. Components that are
-  // unsupported (reported by an outcome record, or derived from the device
-  // having fewer qubits than required) or not applicable leave the runnable
-  // denominator; a reported error is a runnable benchmark without a result.
-  // When neither an outcome nor the device's qubit count is known, a component
-  // is treated as runnable rather than guessed.
-  return summarizePlatformCoverage(detail?.metriq_score?.components, deviceMetadataNumQubits(detail));
-}
-
 // Counts behind a coverage ratio, for tooltips and the compare view.
 function coverageExclusionNotes(coverage: PlatformCoverage): string[] {
   const notes: string[] = [];
@@ -1444,10 +1380,8 @@ function formatCompareCoverage(coverage: PlatformCoverage | null): string {
 }
 
 async function loadPlatformScores() {
-  if (platformScoresCache && platformQubitsCache && platformCoverageCache) return platformScoresCache;
-  if (!platformScoresCache) platformScoresCache = new Map();
-  if (!platformQubitsCache) platformQubitsCache = new Map();
-  if (!platformCoverageCache) platformCoverageCache = new Map();
+  if (platformScoresCache) return platformScoresCache;
+  platformScoresCache = new Map();
 
   const data = await loadPlatformsIndex();
   const platforms = Array.isArray((data as any).platforms) ? (data as any).platforms : [];
@@ -1473,42 +1407,12 @@ async function loadPlatformScores() {
       if (val !== null && Number.isFinite(val)) {
         platformScoresCache!.set(key, val);
       }
-      const nq = extractPlatformNumQubits(json);
-      if (nq !== null && Number.isFinite(nq)) {
-        platformQubitsCache!.set(key, nq);
-      }
-      const coverage = extractPlatformCoverage(json);
-      if (coverage) {
-        platformCoverageCache!.set(key, coverage);
-      }
     } catch {
       // ignore errors
     }
   }));
 
   return platformScoresCache;
-}
-
-// ---- Record-mode adjustment for platform Metriq scores ----
-// The published platform score is built from the latest record per benchmark
-// instance. In 'all-time' mode, replace each component's normalized value with
-// the best one among duplicate records of the same benchmark instance in the
-// suite data, then recompute using the canonical benchmark aggregation.
-// Duplicate records are identified by matching benchmark params, ignoring
-// sampling-effort settings (recordInstanceSig in records.ts).
-
-function getRunGroupKey(provider: string, device: string, benchmark: string) {
-  return `${provider}::${device}::${benchmark}`;
-}
-
-function buildBenchmarkRunIndex(runs: any[]) {
-  const index = new Map<string, Array<{ run: any; sig: string }>>();
-  runs.forEach((run) => {
-    const key = getRunGroupKey(String(run?.provider || ''), String(run?.device || ''), String(run?.benchmark || ''));
-    if (!index.has(key)) index.set(key, []);
-    index.get(key)!.push({ run, sig: recordInstanceSig(run?.rawParams) });
-  });
-  return index;
 }
 
 function withAdjustedMetriqScore(detail: any): any {
@@ -2780,28 +2684,10 @@ function renderPlatformsTable() {
   // Legacy controls header (search/select) is no longer used.
   const legacyControls = document.getElementById('platform-controls');
   if (legacyControls) legacyControls.remove();
-  const platforms = (platformsIndexCache ?? []).map((platform) => {
-    const key = getDeviceKey(platform.provider, platform.device);
-    const detail = platformDetailsCache?.get(key);
-    const metadata = detail?.current?.device_metadata ?? detail?.device_metadata;
-    return { ...platform, manufacturer: hardwareManufacturer(metadata) };
-  });
-
-  // Scores shown/sorted follow the record-aggregation mode.
-  const displayScores = new Map<string, number>();
-  platforms.forEach((p: any) => {
-    const key = getDeviceKey(String(p.provider || ''), String(p.device || ''));
-    let v = platformScoresCache ? platformScoresCache.get(key) : undefined;
-    if (recordAggMode === 'all-time' && platformDetailsCache) {
-      const detail = platformDetailsCache.get(key);
-      if (detail) {
-        const adj = Number(withAdjustedMetriqScore(detail)?.metriq_score?.value);
-        if (Number.isFinite(adj)) v = adj;
-      }
-    }
-    if (v !== undefined && Number.isFinite(v)) displayScores.set(key, Number(v));
-  });
-  const maxScore = Array.from(displayScores.values()).reduce((max, score) => Math.max(max, score), 0);
+  const platforms = platformTableRows(
+    platformsIndexCache ?? [], platformDetailsCache, recordAggMode === 'all-time' ? benchmarkRunsByGroup : null,
+  );
+  const maxScore = platforms.reduce((max, row) => Math.max(max, row.score ?? 0), 0);
 
   let wrap = document.getElementById('platforms-table-wrap') as HTMLDivElement | null;
   if (wrap) {
@@ -2911,20 +2797,12 @@ function renderPlatformsTable() {
 	  });
 
 	  filtered.sort((a: any, b: any) => {
-	    const keyA = getDeviceKey(String(a.provider||''), String(a.device||''));
-	    const keyB = getDeviceKey(String(b.provider||''), String(b.device||''));
-	    const sa = displayScores.get(keyA);
-	    const sb = displayScores.get(keyB);
-	    const ca = platformCoverageCache && platformCoverageCache.get(keyA);
-	    const cb = platformCoverageCache && platformCoverageCache.get(keyB);
-	    const qa = platformQubitsCache && platformQubitsCache.get(keyA);
-	    const qb = platformQubitsCache && platformQubitsCache.get(keyB);
+	    const { coverage: ca, numQubits: qa } = a;
+	    const { coverage: cb, numQubits: qb } = b;
 	    const dir = platformSortDir === 'asc' ? 1 : -1;
 
 	    if (platformSortKey === 'score') {
-	      const va = sa ?? Number.NEGATIVE_INFINITY;
-	      const vb = sb ?? Number.NEGATIVE_INFINITY;
-	      if (va !== vb) return (va < vb ? -1 : 1) * dir;
+	      return comparePlatformScores(a, b, platformSortDir);
 	    } else if (platformSortKey === 'coverage') {
 	      const ra = ca && ca.runnable > 0 ? ca.covered / ca.runnable : Number.NEGATIVE_INFINITY;
 	      const rb = cb && cb.runnable > 0 ? cb.covered / cb.runnable : Number.NEGATIVE_INFINITY;
@@ -2964,27 +2842,15 @@ function renderPlatformsTable() {
     const provider = String(p.provider || '');
     const device = String(p.device || '');
     const key = getDeviceKey(provider, device);
-    const numQubits = platformQubitsCache && platformQubitsCache.get(key);
-    const coverage = platformCoverageCache && platformCoverageCache.get(key);
+    const { numQubits, coverage } = p;
     const href = buildPlatformDetailHash(provider, device);
     const lifecycle = getPlatformLifecycle(provider, device, p);
     const isRetired = lifecycle?.status === 'retired';
     const deviceLabel = renderDeviceLabelHtml(provider, device, p);
-    const scoreVal = displayScores.get(key);
-    const scoreText = (scoreVal !== undefined && Number.isFinite(scoreVal)) ? scoreVal.toFixed(2) : '–';
-    // Show the ratio as a percentage so rows stay comparable: the denominator is
-    // the number of benchmarks each device can actually run, which differs per
-    // device. The counts behind it live in the tooltip.
-    const missing = coverage ? coverage.runnable - coverage.covered : 0;
-    const coverageText = coverage && coverage.runnable > 0
-      ? `${Math.round((coverage.covered / coverage.runnable) * 100)}%`
-      : '–';
+    const coverageText = formatPlatformCoverage(coverage);
     const coverageTitle = coverage
       ? [`${coverage.covered} of ${coverage.runnable} runnable benchmarks submitted`, ...coverageExclusionNotes(coverage)].join(', ')
       : '';
-    const scorePct = (scoreVal !== undefined && maxScore > 0)
-      ? Math.max(0, (scoreVal / maxScore) * 100)
-      : 0;
     const lastTs = p.last_seen ? dateOnlyFormatter.format(new Date(p.last_seen)) : '';
     const lastUpdated = lastTs && deviceSeriesCache
       ? `<button type="button" class="activity-date" data-tip="platforms-activity" data-device-key="${escapeHtml(key)}" aria-label="${escapeHtml(`${lastTs}, recent activity for ${device}`)}">${escapeHtml(lastTs)}</button>`
@@ -2995,7 +2861,7 @@ function renderPlatformsTable() {
         <td>${numQubits !== undefined && numQubits !== null ? escapeHtml(String(numQubits)) : '—'}</td>
         <td title="${escapeAttr(provider)}">${escapeHtml(provider)}</td>
         <td class="manufacturer">${escapeHtml(p.manufacturer || 'Unknown')}</td>
-        <td class="num metriq-score" data-provider="${escapeAttr(provider)}" data-device="${escapeAttr(device)}" title="View Metriq Score breakdown"><div class="scorecell"><span class="scorecell__value">${scoreText}</span><span class="scorebar" aria-hidden="true"><span class="scorebar__fill" style="width:${scorePct.toFixed(1)}%"></span></span></div></td>
+        <td class="num metriq-score" data-provider="${escapeAttr(provider)}" data-device="${escapeAttr(device)}" title="View Metriq Score breakdown">${renderPlatformScoreCell(p.score, maxScore)}</td>
         <td class="num"${coverageTitle ? ` title="${escapeAttr(coverageTitle)}"` : ''}>${escapeHtml(coverageText)}</td>
         <td class="num">${lastUpdated}</td>
       </tr>`);
@@ -3050,23 +2916,8 @@ function renderPlatformsTable() {
 		}
 
 function adaptMetriqEtlRow(row: any) {
-  const provider = row?.provider ?? 'Unknown';
-  const device = row?.device ?? 'Unknown';
-  const timestamp = row?.timestamp ?? null;
-  const params = (row && typeof row.params === 'object') ? row.params : {};
-  const jobType = row?.job_type ?? null;
-  const benchmark = params?.benchmark_name ?? jobType ?? 'Unknown';
-  const num_qubits = benchmarkWidthFromParams(params);
-  // Prefer ETL 'metriq_score' but expose it as 'score' (single-benchmark score).
-  // Keep raw results/errors for detail view, but do not surface them as chart/table metrics.
-  const rawResults = (row && typeof row.results === 'object' && row.results != null) ? row.results : {};
-  const rawErrors = (row && typeof row.errors === 'object' && row.errors != null) ? row.errors : {};
-  const rawDirections = (row && typeof row.directions === 'object' && row.directions != null) ? row.directions : {};
-  const rawParams = params;
-  const normalizationBaselines = row?.normalization_baselines ?? {};
-  const normalizedScores = (row && typeof row.normalized_scores === 'object' && row.normalized_scores != null)
-    ? (row.normalized_scores as Record<string, unknown>)
-    : {};
+  const record = benchmarkRecord(row);
+  const { normalizedScores } = record;
   const parseFinite = (value: unknown): number | null => {
     if (value === null || value === undefined) return null;
     const num = Number(value);
@@ -3103,7 +2954,7 @@ function adaptMetriqEtlRow(row: any) {
   // no results; keep the outcome and its detail so the UI can say why.
   const outcome = normalizeRecordOutcome(row?.outcome);
   const outcomeDetail = outcome ? normalizeRecordOutcomeDetail(row?.outcome_detail) : null;
-  return { provider, device, benchmark, timestamp, metrics, errors, rawResults, rawErrors, rawDirections, rawParams, num_qubits, normalizedScores, normalizationBaselines, outcome, outcomeDetail };
+  return { ...record, metrics, errors, outcome, outcomeDetail };
 }
 
 function normalizeRun(run: any) {
