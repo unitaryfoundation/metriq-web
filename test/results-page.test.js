@@ -56,6 +56,38 @@ test('snapshot selects measured records by time and links to the original run', 
   assert.match(html, /results_provider=earlier-access&amp;results_device=earlier-device">earlier-device<\/a>/);
 });
 
+test('the results guide expands the benchmarks shown and preserves the original run links', async (t) => {
+  const names = new Map([
+    ['BSEQ', 'Bell State Effective Qubits (BSEQ)'],
+    ['CLOPS', 'Circuit Layer Operations per Second (CLOPS)'],
+    ['EPLG', 'Error per Layered Gate (EPLG)'],
+    ['Linear Ramp QAOA', 'Linear-Ramp Quantum Approximate Optimization Algorithm (LR-QAOA)'],
+    ['Mirror Circuits', 'Mirror Circuits'],
+    ['QML Kernel', 'Quantum Machine Learning (QML) Kernel'],
+    ['Quantum Fourier Transform', 'Quantum Fourier Transform (QFT)'],
+    ['WIT', 'Wormhole-Inspired Teleportation (WIT)'],
+  ]);
+  const rows = [...names.keys()].map(benchmark_name => ({ ...run, params: { benchmark_name } }));
+  const html = await resultsPage(t, rows);
+  assert.match(html, /href="#benchmark-guide"/);
+  assert.match(html, /<h2 id="benchmark-guide">What each benchmark measures<\/h2>/);
+  for (const benchmark of names.keys()) {
+    const filter = new URLSearchParams({ results_benchmark: benchmark });
+    assert.ok(html.includes(`${filter}&amp;`), benchmark);
+  }
+  const entries = [...html.matchAll(/<dt>([^<]+)<\/dt>\s*<dd>[^<]+<\/dd>/g)];
+  assert.deepEqual(entries.map(match => match[1]), [...names.values()]);
+  const partial = await resultsPage(t, [run]);
+  assert.match(partial, /<dt>Mirror Circuits<\/dt>/);
+  assert.doesNotMatch(partial, /Bell State Effective Qubits/);
+});
+
+test('an unfamiliar benchmark still links to its run without an empty guide', async (t) => {
+  const html = await resultsPage(t, [{ ...run, job_type: 'New benchmark' }]);
+  assert.match(html, /results_benchmark=New\+benchmark/);
+  assert.doesNotMatch(html, /benchmark-guide|What each benchmark measures/);
+});
+
 test('offline page links to the interactive results without publishing a snapshot', async (t) => {
   const html = await resultsPage(t, null);
   assert.match(html, /interactive results table<\/a>/);
