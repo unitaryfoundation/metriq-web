@@ -706,7 +706,7 @@ function renderUpdateCard(u: UpdateItem, archive = false) {
   const link = u.href
     ? `<a class="update-card__link" href="${escapeAttr(u.href)}" target="_blank" rel="noopener">${escapeHtml(u.linkText || 'Learn more')}</a>`
     : '';
-  return `<article class="update-card" id="${archive ? 'news-' : ''}update-${escapeAttr(u.id)}" data-update-id="${escapeAttr(u.id)}" role="listitem" tabindex="-1">${meta}${title}${body}${link}</article>`;
+  return `<div class="update-card" id="${archive ? 'news-' : ''}update-${escapeAttr(u.id)}" data-update-id="${escapeAttr(u.id)}" role="listitem" tabindex="-1">${meta}${title}${body}${link}</div>`;
 }
 
 async function renderUpdates(config: any) {

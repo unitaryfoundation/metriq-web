@@ -126,11 +126,11 @@
 
       <!-- View selector -->
       <section class="tabs tabs--views" aria-label="View selector">
-        <header class="tabs__nav" role="tablist">
+        <div class="tabs__nav" role="tablist" aria-label="Main views">
 	          <button class="tab is-active" role="tab" aria-selected="true" id="view-platforms-btn" data-target="#view-platforms">Platforms</button>
 	          <button class="tab" role="tab" aria-selected="false" id="view-results-btn" data-target="#view-results">Results</button>
 	          <button class="tab" role="tab" aria-selected="false" id="view-benchmarks-btn" data-target="#view-benchmarks">Documentation</button>
-        </header>
+        </div>
       </section>
 
       <!-- Per-view caption (shown under top-level tabs) -->
@@ -273,30 +273,30 @@
           </article>
           <article class="insight-card">
             <h3>FAQ</h3>
-            <div class="faq" role="list">
-              <details class="faq-item" role="listitem">
+            <div class="faq">
+              <details class="faq-item">
                 <summary class="faq-q">Where can I download the benchmark data?</summary>
                 <div class="faq-a">
                   The <a href="https://unitaryfoundation.github.io/metriq-data/benchmark.latest.json" type="application/json">benchmark dataset (JSON)</a> contains individual runs. The <a href="https://unitaryfoundation.github.io/metriq-data/platforms/index.json" type="application/json">platform index (JSON)</a> lists provider and device IDs. Each <code>platforms/{provider}/{device}.json</code> file gives the composite Metriq Score and its breakdown, as in the <a href="https://unitaryfoundation.github.io/metriq-data/platforms/ibm/ibm_chicago.json" type="application/json">IBM Chicago record</a>.
                 </div>
               </details>
-              <details class="faq-item" role="listitem">
+              <details class="faq-item">
                 <summary class="faq-q">What if a result looks wrong?</summary>
                 <div class="faq-a">Please create an issue in the <a href="https://github.com/unitaryfoundation/metriq-data/issues" target="_blank" rel="noopener">metriq-data</a> GitHub repository.</div>
               </details>
-              <details class="faq-item" role="listitem">
+              <details class="faq-item">
                 <summary class="faq-q">Can I add new benchmark results?</summary>
                 <div class="faq-a">Yes, in fact everyone is encouraged to. Please review the <a href="https://github.com/unitaryfoundation/metriq-data#dataset-scope-and-upload-policy" target="_blank" rel="noopener">metriq-data dataset scope and upload policy</a>, then use the <code>upload</code> command from the <a href="https://github.com/unitaryfoundation/metriq-gym" target="_blank" rel="noopener">metriq-gym</a> CLI.</div>
               </details>
-              <details class="faq-item" role="listitem">
+              <details class="faq-item">
                 <summary class="faq-q">How was the baseline device chosen?</summary>
                 <div class="faq-a">The baseline published by <code>metriq-data</code> is used as a consistent reference point for the derived “score” scale, so 100 means “on par with the baseline.” The selection is maintained alongside the scoring rules, with benchmark coverage as a key consideration. It does not alter raw benchmark metrics; it only provides an anchor for normalization and visual comparison. Within an individual metric, changing the baseline rescales values without changing their ordering; composite scores can shift because their components are normalized independently.</div>
               </details>
-              <details class="faq-item" role="listitem">
+              <details class="faq-item">
                 <summary class="faq-q">What are Metriq's "classical" inspirations?</summary>
                 <div class="faq-a">Metriq draws inspiration from established “classical” benchmarking efforts like <a href="https://www.geekbench.com/" target="_blank" rel="noopener">Geekbench</a> for CPU/GPU, and <a href="https://mlcommons.org/benchmarks/" target="_blank" rel="noopener">MLCommons</a> and <a href="https://epoch.ai/benchmarks" target="_blank" rel="noopener">Epoch AI</a> for AI/ML models, adapted to the needs and constraints of quantum hardware and workflows.</div>
               </details>
-              <details class="faq-item" role="listitem">
+              <details class="faq-item">
                 <summary class="faq-q">What happened to the old Metriq website?</summary>
                 <div class="faq-a">
                   The original vision of Metriq started in 2022 as a website to crowd-source and share benchmarking results ingested from the literature in a wiki-like website. 
