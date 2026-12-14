@@ -5,7 +5,7 @@ The shipped entrypoint is `main.js`, which is generated from the versioned `main
 
 ## Local development (watch + reload)
 
-From the repository root, run a TypeScript watcher and a live-reloading static server in two terminals:
+Run `npm ci` and `npm run build:newapp` once to generate the JavaScript, RSS feed, and static results page. Then run a TypeScript watcher and a live-reloading static server in two terminals:
 
 ```bash
 # Terminal 1: compile TypeScript on save
@@ -75,13 +75,21 @@ Providers listed in `hiddenProviders` remain available in the source dataset and
 
 ## GitHub Pages CI/CD pipeline
 
-Deploying the static site is handled by `.github/workflows/deploy-pages.yml`. The workflow runs on pushes to `main` or when triggered manually. It:
+Deploying the static site is handled by `.github/workflows/deploy-pages.yml`. The workflow runs on pushes to `main`, every Monday to refresh the published measurements, or when triggered manually. It:
 
 1. Installs Node dependencies.
 2. Builds TypeScript from the repo root.
-3. Uploads the static site bundle (`index.html`, compiled JS, CSS, `data/`, and `public/`) to GitHub Pages.
+3. Publishes the contents of `build/` to GitHub Pages, including the results page and sitemap.
 
 Push to `main` (or trigger `workflow_dispatch`) and GitHub Pages will publish the latest build.
+
+### Search and benchmark results
+
+The homepage links to `/results/`, an HTML snapshot of the Metriq Score leaderboard and the latest measured hardware run for each benchmark. The build reads `benchmarksUrl`, `platformsIndexUrl` and the indexed platform details. It uses the dashboard’s **Best recorded** scoring and coverage calculations. The interactive dashboard loads the data on each visit, so a new upload can appear there before the next site build.
+
+To reproduce a build offline, run `METRIQ_RESULTS_FILE=../metriq-data/dist/benchmark.latest.json npm run build:site`. Keep the matching `platforms/` directory alongside the feed to include the leaderboard. A standalone feed still generates the measurements table. Serve `build/` to inspect the published layout. PR previews use relative navigation, production canonical URLs, and a `noindex` directive.
+
+After deployment, submit `https://metriq.info/sitemap.xml` in the verified Google Search Console property. Use URL Inspection on the homepage and `/results/`. In the Performance report, filter by the query `quantum computer benchmarks` and compare impressions, clicks, and average position over equal periods before and after deployment.
 
 ## Metrics support
 

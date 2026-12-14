@@ -104,6 +104,29 @@ export function benchmarkWidthFromParams(params: any): number | null {
   return null;
 }
 
+// Raw ETL fields used to match and score runs in both the dashboard and the static results.
+export function benchmarkRecord(row: any) {
+  const provider = row?.provider ?? 'Unknown';
+  const device = row?.device ?? 'Unknown';
+  const timestamp = row?.timestamp ?? null;
+  const params = (row && typeof row.params === 'object') ? row.params : {};
+  const jobType = row?.job_type ?? null;
+  const benchmark = params?.benchmark_name ?? jobType ?? 'Unknown';
+  const num_qubits = benchmarkWidthFromParams(params);
+  const rawResults = (row && typeof row.results === 'object' && row.results != null) ? row.results : {};
+  const rawErrors = (row && typeof row.errors === 'object' && row.errors != null) ? row.errors : {};
+  const rawDirections = (row && typeof row.directions === 'object' && row.directions != null) ? row.directions : {};
+  const rawParams = params;
+  const normalizationBaselines = row?.normalization_baselines ?? {};
+  const normalizedScores = (row && typeof row.normalized_scores === 'object' && row.normalized_scores != null)
+    ? (row.normalized_scores as Record<string, unknown>)
+    : {};
+  return {
+    provider, device, benchmark, timestamp, rawResults, rawErrors, rawDirections, rawParams,
+    num_qubits, normalizedScores, normalizationBaselines,
+  };
+}
+
 export function recordInstanceSig(params: any): string {
   const p = (params && typeof params === 'object') ? params : {};
   const keys = Object.keys(p).filter((k) => !RECORD_SIG_EXCLUDED_PARAMS.has(k)).sort();

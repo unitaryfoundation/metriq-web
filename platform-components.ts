@@ -1,4 +1,4 @@
-import { RecordOutcome, normalizeRecordOutcome } from './records.js';
+import { RecordOutcome, normalizeRecordOutcome, parseNumQubits } from './records.js';
 
 export type PlatformScoreComponentEntry = [string, any];
 
@@ -175,6 +175,67 @@ export function summarizePlatformCoverage(
   });
   coverage.runnable = coverage.total - coverage.unsupported - coverage.notApplicable;
   return coverage;
+}
+
+export function extractPlatformNumQubits(detail: any): number | null {
+  const md = detail?.current?.device_metadata ?? detail?.device_metadata ?? null;
+  const candidates = [
+    md?.num_qubits,
+    md?.max_qubits,
+    md?.qubits,
+    md?.width,
+    detail?.num_qubits,
+    detail?.numQubits,
+  ];
+  for (const c of candidates) {
+    const n = parseNumQubits(c);
+    if (n !== null) return n;
+  }
+  const comps = detail?.metriq_score?.components;
+  if (comps && typeof comps === 'object') {
+    const vals = Object.values(comps as Record<string, any>);
+    let max: number | null = null;
+    for (const v of vals) {
+      const n = parseNumQubits(v?.num_qubits ?? v?.max_qubits ?? v?.qubits ?? v?.width);
+      if (n !== null) max = max === null ? n : Math.max(max, n);
+    }
+    return max;
+  }
+  return null;
+}
+
+export function deviceMetadataNumQubits(detail: any): number | null {
+  // Only trust the device's own reported qubit count for capability checks,
+  // never a value inferred from benchmark component fields.
+  const md = detail?.current?.device_metadata ?? detail?.device_metadata ?? null;
+  for (const candidate of [md?.num_qubits, md?.max_qubits, md?.qubits, md?.width]) {
+    const n = parseNumQubits(candidate);
+    if (n !== null) return n;
+  }
+  return null;
+}
+
+export function extractPlatformCoverage(detail: any): PlatformCoverage | null {
+  // Shares its resolution with the per-component status chips, so the Coverage
+  // percentage always matches what the detail page shows. Components that are
+  // unsupported (reported by an outcome record, or derived from the device
+  // having fewer qubits than required) or not applicable leave the runnable
+  // denominator; a reported error is a runnable benchmark without a result.
+  // When neither an outcome nor the device's qubit count is known, a component
+  // is treated as runnable rather than guessed.
+  return summarizePlatformCoverage(detail?.metriq_score?.components, deviceMetadataNumQubits(detail));
+}
+
+export function formatPlatformCoverage(coverage: PlatformCoverage | null): string {
+  return coverage && coverage.runnable > 0
+    ? `${Math.round((coverage.covered / coverage.runnable) * 100)}%`
+    : '–';
+}
+
+export function renderPlatformScoreCell(score: number | null, maxScore: number): string {
+  const label = score === null ? '–' : score.toFixed(2);
+  const percent = score !== null && maxScore > 0 ? Math.max(0, score / maxScore * 100) : 0;
+  return `<div class="scorecell"><span class="scorecell__value">${label}</span><span class="scorebar" aria-hidden="true"><span class="scorebar__fill" style="width:${percent.toFixed(1)}%"></span></span></div>`;
 }
 
 export function comparePlatformScoreValues(

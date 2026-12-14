@@ -1,8 +1,13 @@
+# macOS Finder metadata
+.DS_Store
+
 # Dependency directories
 node_modules/
 
 # npm build output
 build/
+/results/
+/sitemap.xml
 
 # generated javascript files
 main.js
